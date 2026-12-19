@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-galaxy-ui",
+  "name": "Obsidian Galaxy UI",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Raycast-inspired Zen Dock and 3D Cosmic Galaxy knowledge universe with star-to-black-hole lifecycle.",
+  "author": "Obsidian Cosmic UI",
+  "isDesktopOnly": false
+}

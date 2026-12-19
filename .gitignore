@@ -1,0 +1,13 @@
+# Private local backups & user-specific chat titles (NEVER commit)
+backup/
+bridge/chat-titles.json
+
+# Dependencies & build bundles
+plugin/node_modules/
+plugin/main.js
+plugin/preview.bundle.js
+
+# OS / Editor / Logs
+.DS_Store
+Thumbs.db
+*.log

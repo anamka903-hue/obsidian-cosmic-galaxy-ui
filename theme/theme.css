@@ -1,0 +1,565 @@
+/* ==========================================================================
+   Obsidian Void Galaxy — Raycast Dark + Cosmic Micro-Glow Theme
+   Dark-only surface ladder (#07080a -> #0d0d0d -> #101111 -> #121212),
+   hairline 1px #242728 borders, Inter ss03, zero heavy drop shadows.
+   Cosmic glow appears ONLY on interactive :hover / :focus-visible / .is-active.
+   ========================================================================== */
+
+.theme-dark,
+body {
+  /* Raycast Surface Ladder */
+  --rc-canvas: #07080a;
+  --rc-surface: #0d0d0d;
+  --rc-surface-elevated: #101111;
+  --rc-surface-card: #121212;
+  --rc-button-fg: #18191a;
+
+  /* Hairlines */
+  --rc-hairline: #242728;
+  --rc-hairline-soft: rgba(255, 255, 255, 0.08);
+  --rc-hairline-strong: rgba(255, 255, 255, 0.16);
+
+  /* Text Hierarchy */
+  --rc-ink: #f4f4f6;
+  --rc-body: #cdcdcd;
+  --rc-charcoal: #d3d3d4;
+  --rc-mute: #9c9c9d;
+  --rc-ash: #6a6b6c;
+  --rc-stone: #434345;
+  --rc-on-dark: #ffffff;
+  --rc-on-dark-mute: rgba(255, 255, 255, 0.72);
+
+  /* Primary CTA & Semantic Accents */
+  --rc-primary: #ffffff;
+  --rc-primary-pressed: #e8e8e8;
+  --rc-on-primary: #000000;
+  --rc-accent-blue: #57c1ff;
+  --rc-accent-blue-soft: rgba(87, 193, 255, 0.15);
+  --rc-accent-red: #ff6161;
+  --rc-accent-red-soft: rgba(255, 97, 97, 0.15);
+  --rc-accent-green: #59d499;
+  --rc-accent-green-soft: rgba(89, 212, 153, 0.15);
+  --rc-accent-yellow: #ffc533;
+  --rc-accent-yellow-soft: rgba(255, 197, 51, 0.15);
+
+  /* Cosmic Interactive Micro-Glow (idle = none) */
+  --rc-glow-gold: rgba(255, 184, 77, 0.35);
+  --rc-glow-cyan: rgba(87, 193, 255, 0.3);
+  --rc-glow-interactive: 0 0 0 1px var(--rc-hairline-strong),
+    0 0 14px var(--rc-glow-cyan),
+    0 0 6px var(--rc-glow-gold);
+
+  /* Radii */
+  --rc-radius-xs: 4px;
+  --rc-radius-sm: 6px;
+  --rc-radius-md: 8px;
+  --rc-radius-lg: 10px;
+  --rc-radius-xl: 16px;
+  --rc-radius-full: 9999px;
+
+  /* Obsidian Core Variable Mapping */
+  --font-interface-theme: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-text-theme: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-monospace-theme: 'JetBrains Mono', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --background-primary: var(--rc-canvas);
+  --background-primary-alt: var(--rc-surface);
+  --background-secondary: var(--rc-surface);
+  --background-secondary-alt: var(--rc-surface-elevated);
+
+  --background-modifier-hover: var(--rc-surface-card);
+  --background-modifier-active-hover: var(--rc-surface-card);
+  --background-modifier-border: var(--rc-hairline);
+  --background-modifier-border-hover: var(--rc-hairline-strong);
+  --background-modifier-border-focus: var(--rc-hairline-strong);
+  --background-modifier-form-field: var(--rc-surface-elevated);
+  --background-modifier-cover: rgba(7, 8, 10, 0.78);
+  --background-modifier-box-shadow: none;
+
+  --text-normal: var(--rc-body);
+  --text-muted: var(--rc-mute);
+  --text-faint: var(--rc-ash);
+  --text-on-accent: var(--rc-on-primary);
+  --text-on-accent-inverted: var(--rc-on-dark);
+  --text-accent: var(--rc-on-dark);
+  --text-accent-hover: var(--rc-on-dark);
+  --text-selection: rgba(87, 193, 255, 0.22);
+
+  --interactive-normal: var(--rc-surface-elevated);
+  --interactive-hover: var(--rc-surface-card);
+  --interactive-accent: var(--rc-primary);
+  --interactive-accent-hsl: 0, 0%, 100%;
+  --interactive-accent-hover: var(--rc-primary-pressed);
+
+  --caret-color: var(--rc-on-dark);
+  --icon-color: var(--rc-mute);
+  --icon-color-hover: var(--rc-on-dark);
+  --icon-color-active: var(--rc-on-dark);
+  --icon-color-focused: var(--rc-on-dark);
+
+  --radius-s: var(--rc-radius-xs);
+  --radius-m: var(--rc-radius-md);
+  --radius-l: var(--rc-radius-lg);
+  --radius-xl: var(--rc-radius-xl);
+
+  --shadow-s: none;
+  --shadow-l: none;
+  --input-shadow: none;
+  --input-shadow-hover: none;
+
+  --titlebar-background: rgba(7, 8, 10, 0.72);
+  --titlebar-background-focused: rgba(7, 8, 10, 0.85);
+  --titlebar-text-color: var(--rc-mute);
+  --titlebar-text-color-focused: var(--rc-ink);
+
+  --tab-background-active: var(--rc-surface-elevated);
+  --tab-text-color: var(--rc-mute);
+  --tab-text-color-focused: var(--rc-on-dark);
+  --tab-text-color-focused-active: var(--rc-on-dark);
+  --tab-outline-color: var(--rc-hairline);
+  --tab-radius: var(--rc-radius-sm);
+
+  --nav-item-color: var(--rc-mute);
+  --nav-item-color-hover: var(--rc-on-dark);
+  --nav-item-color-active: var(--rc-on-dark);
+  --nav-item-background-hover: var(--rc-surface-card);
+  --nav-item-background-active: var(--rc-surface-elevated);
+
+  --modal-background: var(--rc-surface);
+  --modal-border-color: var(--rc-hairline-strong);
+  --modal-radius: var(--rc-radius-xl);
+
+  --prompt-border-color: var(--rc-hairline-strong);
+  --divider-color: var(--rc-hairline);
+  --divider-color-hover: var(--rc-hairline-strong);
+
+  --scrollbar-bg: transparent;
+  --scrollbar-thumb-bg: transparent;
+  --scrollbar-active-thumb-bg: var(--rc-hairline-strong);
+
+  --color-red: var(--rc-accent-red);
+  --color-orange: #ff7a33;
+  --color-yellow: var(--rc-accent-yellow);
+  --color-green: var(--rc-accent-green);
+  --color-cyan: var(--rc-accent-blue);
+  --color-blue: var(--rc-accent-blue);
+}
+
+/* ==========================================================================
+   Typography — Inter + ss03 signature alternate 'g'
+   ========================================================================== */
+
+body,
+.markdown-rendered,
+.cm-editor,
+.workspace,
+input,
+button,
+select,
+textarea {
+  font-family: var(--font-interface-theme);
+  font-feature-settings: "calt", "kern", "liga", "ss03";
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background-color: var(--rc-canvas);
+  color: var(--rc-body);
+}
+
+.markdown-rendered,
+.markdown-source-view.mod-cm6 .cm-scroller {
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--rc-body);
+}
+
+.markdown-rendered h1,
+.cm-header-1 {
+  color: var(--rc-ink);
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.15;
+}
+
+.markdown-rendered h2,
+.markdown-rendered h3,
+.markdown-rendered h4,
+.cm-header-2,
+.cm-header-3,
+.cm-header-4 {
+  color: var(--rc-ink);
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  line-height: 1.35;
+}
+
+/* Inline links: pure white, no underline until hover/focus */
+.markdown-rendered a,
+.cm-s-obsidian span.cm-link,
+.cm-s-obsidian span.cm-hmd-internal-link {
+  color: var(--rc-on-dark);
+  text-decoration: none;
+  font-weight: 500;
+  transition: text-shadow 150ms ease, color 150ms ease;
+}
+
+.markdown-rendered a:hover,
+.markdown-rendered a:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-shadow: 0 0 12px var(--rc-glow-cyan);
+}
+
+/* Code & Keycaps */
+.markdown-rendered code,
+.cm-s-obsidian .cm-inline-code {
+  font-family: var(--font-monospace-theme);
+  font-feature-settings: normal;
+  background-color: var(--rc-surface-elevated);
+  border: 1px solid var(--rc-hairline-soft);
+  border-radius: var(--rc-radius-xs);
+  color: var(--rc-charcoal);
+  padding: 1px 5px;
+}
+
+.markdown-rendered pre {
+  background-color: var(--rc-surface);
+  border: 1px solid var(--rc-hairline);
+  border-radius: var(--rc-radius-md);
+}
+
+.markdown-rendered kbd,
+kbd {
+  font-family: var(--font-interface-theme);
+  font-size: 12px;
+  color: var(--rc-body);
+  background: linear-gradient(180deg, var(--rc-surface-card) 0%, var(--rc-surface) 100%);
+  border: 1px solid var(--rc-hairline);
+  border-radius: var(--rc-radius-xs);
+  padding: 1px 6px;
+  box-shadow: none;
+}
+
+/* ==========================================================================
+   Stripped Chrome — Titlebar, Ribbon, Tabs, Status Bar, Scrollbars
+   ========================================================================== */
+
+.titlebar,
+.workspace-ribbon,
+.status-bar {
+  background-color: var(--titlebar-background);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.titlebar {
+  border-bottom: 1px solid var(--rc-hairline-soft);
+}
+
+.workspace-ribbon {
+  border-right: 1px solid var(--rc-hairline-soft);
+}
+
+.status-bar {
+  border-top: 1px solid var(--rc-hairline-soft);
+  color: var(--rc-ash);
+  font-size: 12px;
+}
+
+.workspace-tab-header-container {
+  background-color: var(--rc-canvas);
+  border-bottom: 1px solid var(--rc-hairline);
+}
+
+.workspace-tab-header {
+  border-radius: var(--rc-radius-sm);
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 180ms ease;
+}
+
+.workspace-tab-header:hover {
+  background-color: var(--rc-surface-card);
+  border-color: var(--rc-hairline-strong);
+  box-shadow: 0 0 12px var(--rc-glow-cyan);
+}
+
+.workspace-tab-header.is-active {
+  background-color: var(--rc-surface-elevated);
+  border-color: var(--rc-hairline-strong);
+  color: var(--rc-on-dark);
+  box-shadow: 0 0 10px rgba(87, 193, 255, 0.18);
+}
+
+.workspace-leaf-resize-handle {
+  border-color: var(--rc-hairline);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.workspace-leaf-resize-handle:hover,
+.workspace-leaf-resize-handle:active {
+  border-color: var(--rc-accent-blue);
+  box-shadow: 0 0 8px var(--rc-glow-cyan);
+}
+
+/* Sleek hidden-until-hover scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: var(--rc-radius-full);
+}
+
+*:hover > ::-webkit-scrollbar-thumb,
+*:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* ==========================================================================
+   Buttons, White Primary CTA Pills, Inputs & Interactive Micro-Glow
+   ========================================================================== */
+
+:where(button, .clickable-icon) {
+  border-radius: var(--rc-radius-md);
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 180ms ease, color 140ms ease;
+}
+
+:where(button:not(.mod-cta):not(.clickable-icon)) {
+  background-color: var(--rc-surface-elevated);
+  color: var(--rc-on-dark);
+  border: 1px solid var(--rc-hairline);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+:where(button:not(.mod-cta):not(.clickable-icon):hover),
+:where(button:not(.mod-cta):not(.clickable-icon):focus-visible),
+.clickable-icon:hover,
+.clickable-icon:focus-visible,
+.clickable-icon.is-active {
+  background-color: var(--rc-surface-card);
+  border-color: var(--rc-hairline-strong);
+  color: var(--rc-on-dark);
+  box-shadow: var(--rc-glow-interactive);
+}
+
+/* White CTA Pill (#ffffff bg, #000000 text) */
+button.mod-cta {
+  background-color: var(--rc-primary);
+  color: var(--rc-on-primary);
+  border: 1px solid var(--rc-primary);
+  border-radius: var(--rc-radius-md);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  padding: 8px 16px;
+}
+
+button.mod-cta:hover,
+button.mod-cta:focus-visible {
+  background-color: var(--rc-primary);
+  color: var(--rc-on-primary);
+  box-shadow: 0 0 16px var(--rc-glow-gold), 0 0 24px var(--rc-glow-cyan);
+}
+
+button.mod-cta:active {
+  background-color: var(--rc-primary-pressed);
+}
+
+input[type="text"],
+input[type="search"],
+input[type="number"],
+textarea,
+.search-input-container input {
+  background-color: var(--rc-surface-elevated);
+  color: var(--rc-on-dark);
+  border: 1px solid var(--rc-hairline);
+  border-radius: var(--rc-radius-md);
+  box-shadow: none;
+  transition: border-color 140ms ease, box-shadow 180ms ease;
+}
+
+input[type="text"]:focus,
+input[type="text"]:focus-visible,
+input[type="search"]:focus,
+input[type="search"]:focus-visible,
+input[type="number"]:focus,
+textarea:focus,
+.search-input-container input:focus {
+  border-color: var(--rc-hairline-strong);
+  box-shadow: var(--rc-glow-interactive);
+  outline: none;
+}
+
+/* ==========================================================================
+   Raycast-Styled Command Palette & Modals
+   ========================================================================== */
+
+.modal-bg {
+  background-color: var(--background-modifier-cover);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.modal,
+.prompt,
+.menu {
+  background-color: var(--rc-surface);
+  border: 1px solid var(--rc-hairline-strong);
+  border-radius: var(--rc-radius-lg);
+  box-shadow: none;
+}
+
+.modal {
+  border-radius: var(--rc-radius-xl);
+}
+
+.prompt-input-container {
+  background-color: var(--rc-surface-elevated);
+  border-bottom: 1px solid var(--rc-hairline);
+  border-radius: var(--rc-radius-lg) var(--rc-radius-lg) 0 0;
+}
+
+input.prompt-input {
+  background-color: transparent;
+  border: none;
+  color: var(--rc-on-dark);
+  font-size: 16px;
+}
+
+input.prompt-input:focus {
+  box-shadow: none;
+}
+
+.suggestion-item {
+  border-radius: var(--rc-radius-sm);
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  color: var(--rc-body);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 160ms ease;
+}
+
+.suggestion-item.is-selected,
+.menu-item.selected {
+  background-color: var(--rc-surface-card);
+  border-color: var(--rc-hairline-strong);
+  color: var(--rc-on-dark);
+  box-shadow: var(--rc-glow-interactive);
+}
+
+/* ==========================================================================
+   Simplified File Explorer Toolbar & Tree
+   - Strip noisy background chrome
+   - Keep New Note & New Folder crisp and visible
+   - Hide secondary actions (Sort, Auto-Reveal, Collapse All) until hover
+   ========================================================================== */
+
+.workspace-leaf-content[data-type="file-explorer"] {
+  background-color: var(--rc-surface);
+}
+
+.workspace-leaf-content[data-type="file-explorer"] .nav-header {
+  background: transparent;
+  border-bottom: 1px solid var(--rc-hairline-soft);
+  padding: 8px 10px;
+}
+
+.workspace-leaf-content[data-type="file-explorer"] .nav-buttons-container {
+  background: transparent;
+  border: none;
+  gap: 4px;
+  justify-content: flex-start;
+}
+
+.workspace-leaf-content[data-type="file-explorer"] .nav-action-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--rc-radius-sm);
+  color: var(--rc-ink);
+  transition: opacity 160ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 180ms ease;
+}
+
+/* Secondary actions: hidden at rest, revealed on toolbar hover/focus */
+.workspace-leaf-content[data-type="file-explorer"] .nav-buttons-container .nav-action-button:nth-child(n+3) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.workspace-leaf-content[data-type="file-explorer"] .nav-buttons-container:hover .nav-action-button:nth-child(n+3),
+.workspace-leaf-content[data-type="file-explorer"] .nav-buttons-container:focus-within .nav-action-button:nth-child(n+3) {
+  opacity: 0.78;
+  pointer-events: auto;
+}
+
+/* Primary actions (New Note, New Folder): always crisp */
+.workspace-leaf-content[data-type="file-explorer"] .nav-buttons-container .nav-action-button:nth-child(-n+2) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.workspace-leaf-content[data-type="file-explorer"] .nav-action-button:hover,
+.workspace-leaf-content[data-type="file-explorer"] .nav-action-button:focus-visible {
+  opacity: 1 !important;
+  background-color: var(--rc-surface-card);
+  border-color: var(--rc-hairline-strong);
+  box-shadow: var(--rc-glow-interactive);
+}
+
+.nav-file-title,
+.nav-folder-title {
+  border-radius: var(--rc-radius-sm);
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 160ms ease;
+}
+
+.nav-file-title:hover,
+.nav-folder-title:hover {
+  background-color: var(--rc-surface-card);
+  border-color: var(--rc-hairline);
+  box-shadow: 0 0 10px var(--rc-glow-cyan);
+}
+
+.nav-file-title.is-active,
+.nav-folder-title.is-active {
+  background-color: var(--rc-surface-elevated);
+  border-color: var(--rc-hairline-strong);
+  color: var(--rc-on-dark);
+  box-shadow: var(--rc-glow-interactive);
+}
+
+/* ==========================================================================
+   Callouts — Semantic Raycast Accents
+   ========================================================================== */
+
+.callout {
+  background-color: var(--rc-surface);
+  border: 1px solid var(--rc-hairline);
+  border-radius: var(--rc-radius-md);
+}
+
+.callout[data-callout="info"],
+.callout[data-callout="note"] {
+  --callout-color: 87, 193, 255;
+}
+
+.callout[data-callout="tip"],
+.callout[data-callout="success"] {
+  --callout-color: 89, 212, 153;
+}
+
+.callout[data-callout="warning"] {
+  --callout-color: 255, 197, 51;
+}
+
+.callout[data-callout="danger"],
+.callout[data-callout="error"] {
+  --callout-color: 255, 97, 97;
+}

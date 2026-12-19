@@ -1,0 +1,20 @@
+{
+  "name": "obsidian-galaxy-ui",
+  "version": "1.0.0",
+  "description": "Cosmic 3D Galaxy UI & Raycast Zen Dock for Obsidian",
+  "main": "main.js",
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "build:preview": "node esbuild.config.mjs --preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.170.0",
+    "esbuild": "^0.24.0",
+    "obsidian": "^1.7.2",
+    "typescript": "^5.6.3"
+  }
+}
