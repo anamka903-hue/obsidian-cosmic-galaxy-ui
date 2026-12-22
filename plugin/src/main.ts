@@ -1,5 +1,6 @@
 import {
   ItemView,
+  MarkdownRenderChild,
   Notice,
   Plugin,
   PluginSettingTab,
@@ -11,6 +12,7 @@ import {
 import { GalaxyEngine } from './galaxy/GalaxyEngine';
 import { ArkOverlay } from './ui/ArkOverlay';
 import { NoteOverlay } from './ui/NoteOverlay';
+import { ProjectTreeWidget, parseProjectTreeBlock } from './ui/ProjectTreeWidget';
 import { ZenDock, type ZenDockState } from './ui/ZenDock';
 import { readObsidianVault } from './vault-adapter';
 import type {
@@ -342,6 +344,18 @@ export default class ObsidianGalaxyPlugin extends Plugin {
 
     this.addRibbonIcon('orbit', 'Open Cosmic Galaxy', () => {
       void this.activateGalaxyView();
+    });
+
+    this.registerMarkdownCodeBlockProcessor('project-tree', (source, el, ctx) => {
+      const rootPath = parseProjectTreeBlock(source);
+      const widget = new ProjectTreeWidget({
+        container: el,
+        rootPath,
+        onNotice: (msg) => new Notice(msg),
+      });
+      const child = new MarkdownRenderChild(el);
+      child.onunload = () => widget.destroy();
+      ctx.addChild(child);
     });
 
     this.addCommand({

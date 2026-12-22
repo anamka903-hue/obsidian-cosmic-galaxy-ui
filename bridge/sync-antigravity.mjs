@@ -35,13 +35,15 @@ function saveCustomTitles(titles) {
 function applyCliSetTitle(customTitles) {
   const args = process.argv.slice(2);
   const idx = args.indexOf('--set-title');
-  if (idx === -1) return;
+  if (idx === -1) return '';
   const convId = String(args[idx + 1] ?? '').trim();
   const titleParts = args.slice(idx + 2).join(' ').trim();
   if (convId && titleParts) {
     customTitles[convId] = titleParts;
     saveCustomTitles(customTitles);
+    return convId;
   }
+  return '';
 }
 
 function isGenericTitle(raw) {
@@ -231,15 +233,117 @@ function safeWriteAgFile(filePath, content, mtimeDate) {
       const bytesRead = fs.readSync(fd, buf, 0, 64, 0);
       const head = buf.toString('utf8', 0, bytesRead);
       if (!/^---\r?\nag_sync:\s*true\b/.test(head)) {
-        return false;
+        return { ok: false, changed: false };
       }
     } finally {
       fs.closeSync(fd);
     }
+    try {
+      const stat = fs.statSync(filePath);
+      const existing = fs.readFileSync(filePath, 'utf8');
+      if (existing === content && Math.abs(stat.mtimeMs - mtimeDate.getTime()) < 2000) {
+        return { ok: true, changed: false };
+      }
+    } catch {
+      // Proceed to write below
+    }
   }
   fs.writeFileSync(filePath, content, 'utf8');
   fs.utimesSync(filePath, mtimeDate, mtimeDate);
-  return true;
+  return { ok: true, changed: true };
+}
+
+function withReadOnlyDb(fn) {
+  if (!fs.existsSync(DB_PATH)) return fn(null);
+  let db = null;
+  try {
+    db = new DatabaseSync(DB_PATH, { open: true, readOnly: true });
+    return fn(db);
+  } catch {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close error
+    }
+    db = null;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-sync-'));
+  const tmpDb = path.join(tmpDir, 'conversation_summaries.db');
+  try {
+    fs.copyFileSync(DB_PATH, tmpDb);
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecar = `${DB_PATH}${suffix}`;
+      if (fs.existsSync(sidecar)) {
+        fs.copyFileSync(sidecar, `${tmpDb}${suffix}`);
+      }
+    }
+    db = new DatabaseSync(tmpDb, { open: true, readOnly: true });
+    return fn(db);
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close error
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function resolveTargetFolder(row, projects) {
+  const projMatch = row.project_id ? projects.byId.get(String(row.project_id)) : null;
+  if (projMatch) {
+    return projMatch.safeFolder;
+  }
+  const firstUri = extractFirstUri(row.workspace_uris);
+  const decodedWs = decodeFileUri(firstUri);
+  if (decodedWs) {
+    const wsMatch = projects.byWorkspace.get(path.resolve(decodedWs).toLowerCase());
+    if (wsMatch) {
+      return wsMatch.safeFolder;
+    }
+    return sanitizeName(path.basename(decodedWs), GENERAL_FOLDER, 70);
+  }
+  return GENERAL_FOLDER;
+}
+
+function buildProjectHubContent(folder, workspacePath, chatItems) {
+  const hubLines = [
+    '---',
+    'ag_sync: true',
+    `project: "${folder.replace(/"/g, '\\"')}"`,
+    `chat_count: ${chatItems.length}`,
+    'tags:',
+    '  - antigravity',
+    '  - project-hub',
+    '---',
+    '',
+    `# Antigravity — ${folder}`,
+    '',
+    `- **Master Ark:** [[${GENERAL_FOLDER}/Ковчег — Antigravity|Ковчег — Antigravity]]`,
+    `- **Total Chats:** ${chatItems.length}`,
+  ];
+
+  const validWs =
+    folder !== GENERAL_FOLDER && workspacePath && fs.existsSync(workspacePath)
+      ? workspacePath
+      : '';
+  if (validWs) {
+    hubLines.push('', '## Project Structure', '', '```project-tree', `path: ${validWs}`, '```');
+  }
+
+  hubLines.push('', '## Project Chats', '');
+
+  if (chatItems.length === 0) {
+    hubLines.push('_No root conversations recorded yet._');
+  } else {
+    for (let i = chatItems.length - 1; i >= 0; i--) {
+      const chat = chatItems[i];
+      hubLines.push(`- [[${chat.relPath}|${chat.title}]]`);
+    }
+  }
+
+  return hubLines.join('\n');
 }
 
 function loadProjects() {
@@ -299,9 +403,9 @@ function extractFirstUri(workspaceUrisRaw) {
   return '';
 }
 
-const MAX_TURNS = 60;
+const MAX_TURNS = 100;
 const MAX_CHARS_PER_TURN = 3500;
-const MAX_TOTAL_CHARS = 42000;
+const MAX_TOTAL_CHARS = 96000;
 
 function cleanUserText(raw) {
   let text = String(raw ?? '');
@@ -325,37 +429,54 @@ function cleanAssistantText(raw) {
     .trim();
 }
 
-function pushTurn(turns, state, speaker, rawText) {
-  if (turns.length >= MAX_TURNS || state.totalChars >= MAX_TOTAL_CHARS) return;
-  let text = rawText.trim();
-  if (!text) return;
+function clipTurnText(rawText) {
+  const text = rawText.trim();
+  if (!text) return '';
   if (text.length > MAX_CHARS_PER_TURN) {
-    text = `${text.slice(0, MAX_CHARS_PER_TURN - 3)}...`;
+    return `${text.slice(0, MAX_CHARS_PER_TURN - 3)}...`;
   }
-  if (state.totalChars + text.length > MAX_TOTAL_CHARS) {
-    const remaining = Math.max(0, MAX_TOTAL_CHARS - state.totalChars);
-    if (remaining < 40) return;
-    text = `${text.slice(0, remaining)}...`;
-  }
-  turns.push({ speaker, text });
-  state.totalChars += text.length;
+  return text;
 }
 
-function extractTranscriptDigest(conversationId, ftsRows) {
+function trimTurnsTail(allTurns) {
+  const kept = [];
+  let totalChars = 0;
+  for (let i = allTurns.length - 1; i >= 0; i--) {
+    if (kept.length >= MAX_TURNS || totalChars >= MAX_TOTAL_CHARS) break;
+    const t = allTurns[i];
+    let text = t.text;
+    if (totalChars + text.length > MAX_TOTAL_CHARS) {
+      const remaining = Math.max(0, MAX_TOTAL_CHARS - totalChars);
+      if (remaining < 40) break;
+      text = `${text.slice(0, remaining)}...`;
+    }
+    kept.push({ speaker: t.speaker, text });
+    totalChars += text.length;
+  }
+  kept.reverse();
+  return kept;
+}
+
+function extractTranscriptDigest(conversationId, ftsRows, transcriptPathOverride = '') {
   const logsDir = path.join(BRAIN_DIR, conversationId, '.system_generated', 'logs');
   const fullPath = path.join(logsDir, 'transcript_full.jsonl');
   const compactPath = path.join(logsDir, 'transcript.jsonl');
-  const transcriptPath = fs.existsSync(fullPath) ? fullPath : compactPath;
+  let transcriptPath = '';
+  if (fs.existsSync(fullPath)) {
+    transcriptPath = fullPath;
+  } else if (transcriptPathOverride && fs.existsSync(transcriptPathOverride)) {
+    transcriptPath = transcriptPathOverride;
+  } else if (fs.existsSync(compactPath)) {
+    transcriptPath = compactPath;
+  }
 
-  const turns = [];
-  const state = { totalChars: 0 };
+  const allTurns = [];
 
-  if (fs.existsSync(transcriptPath)) {
+  if (transcriptPath && fs.existsSync(transcriptPath)) {
     const raw = fs.readFileSync(transcriptPath, 'utf8');
     const lines = raw.split(/\r?\n/);
     for (const line of lines) {
       if (!line.trim()) continue;
-      if (turns.length >= MAX_TURNS || state.totalChars >= MAX_TOTAL_CHARS) break;
 
       let entry;
       try {
@@ -384,28 +505,29 @@ function extractTranscriptDigest(conversationId, ftsRows) {
         (source === 'MODEL' && kind !== 'GENERIC');
 
       if (isUser) {
-        const cleaned = cleanUserText(rawContent);
-        if (cleaned) pushTurn(turns, state, 'User', cleaned);
+        const cleaned = clipTurnText(cleanUserText(rawContent));
+        if (cleaned) allTurns.push({ speaker: 'User', text: cleaned });
       } else if (isAssistant) {
-        const cleaned = cleanAssistantText(rawContent);
-        if (cleaned) pushTurn(turns, state, 'Antigravity', cleaned);
+        const cleaned = clipTurnText(cleanAssistantText(rawContent));
+        if (cleaned) allTurns.push({ speaker: 'Antigravity', text: cleaned });
       }
     }
   }
 
-  if (turns.length === 0 && Array.isArray(ftsRows) && ftsRows.length > 0) {
+  if (allTurns.length === 0 && Array.isArray(ftsRows) && ftsRows.length > 0) {
     for (const chunk of ftsRows) {
-      if (turns.length >= MAX_TURNS || state.totalChars >= MAX_TOTAL_CHARS) break;
       if (typeof chunk.user_body === 'string' && chunk.user_body.trim()) {
-        const cleaned = cleanUserText(chunk.user_body);
-        if (cleaned) pushTurn(turns, state, 'User', cleaned);
+        const cleaned = clipTurnText(cleanUserText(chunk.user_body));
+        if (cleaned) allTurns.push({ speaker: 'User', text: cleaned });
       }
       if (typeof chunk.agent_body === 'string' && chunk.agent_body.trim()) {
-        const cleaned = cleanAssistantText(chunk.agent_body);
-        if (cleaned) pushTurn(turns, state, 'Antigravity', cleaned);
+        const cleaned = clipTurnText(cleanAssistantText(chunk.agent_body));
+        if (cleaned) allTurns.push({ speaker: 'Antigravity', text: cleaned });
       }
     }
   }
+
+  const turns = trimTurnsTail(allTurns);
 
   const artifacts = [];
   const convBrainDir = path.join(BRAIN_DIR, conversationId);
@@ -420,10 +542,373 @@ function extractTranscriptDigest(conversationId, ftsRows) {
   return { turns, artifacts };
 }
 
-function main() {
+function buildChatNoteContent(chat, folder, hubRelPath, prevChat, nextChat) {
+  const { turns, artifacts } = chat;
+  const lines = [
+    '---',
+    'ag_sync: true',
+    `conversation_id: "${chat.id}"`,
+    `project: "${folder.replace(/"/g, '\\"')}"`,
+    `date: "${chat.dateStr}"`,
+    `step_count: ${chat.stepCount}`,
+    'tags:',
+    '  - antigravity',
+    '  - chat',
+    '---',
+    '',
+    `# ${chat.title}`,
+    '',
+    `- **Project Hub:** [[${hubRelPath}|Antigravity — ${folder}]]`,
+    `- **Master Ark:** [[${GENERAL_FOLDER}/Ковчег — Antigravity|Ковчег — Antigravity]]`,
+  ];
+
+  if (prevChat) {
+    lines.push(`- **Previous Chat:** [[${prevChat.relPath}|${prevChat.title}]]`);
+  }
+  if (nextChat) {
+    lines.push(`- **Next Chat:** [[${nextChat.relPath}|${nextChat.title}]]`);
+  }
+
+  if (chat.preview.trim()) {
+    lines.push('', '## Summary', '', chat.preview.trim());
+  }
+
+  if (artifacts.length > 0) {
+    lines.push('', '## Artifacts', '');
+    for (const art of artifacts) {
+      lines.push(`- \`${art}\``);
+    }
+  }
+
+  if (turns.length > 0) {
+    lines.push('', '## Transcript Digest', '');
+    for (const turn of turns) {
+      lines.push(`### ${turn.speaker}`, '', turn.text, '');
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function resolveLatestConversationId() {
+  return withReadOnlyDb((db) => {
+    if (!db) return '';
+    const row = db
+      .prepare(
+        `SELECT conversation_id
+         FROM conversation_summaries
+         WHERE nesting_depth = 0 AND (parent_conversation_id = '' OR parent_conversation_id IS NULL)
+         ORDER BY last_modified_time DESC
+         LIMIT 1`
+      )
+      .get();
+    return row ? String(row.conversation_id ?? '') : '';
+  });
+}
+
+function buildHubAndArkSingle(folder, projects, allRootRows, customTitles, nowMs) {
+  const chatsDir = path.join(VAULT_DIR, folder, 'Chats');
+  const { byConvId, userStems } = scanExistingChatsDir(chatsDir);
+  const usedStems = new Set(userStems);
+
+  const bucketRows = [];
+  for (const r of allRootRows) {
+    if (resolveTargetFolder(r, projects) === folder) {
+      bucketRows.push(r);
+    }
+  }
+
+  const items = bucketRows.map((r) => {
+    const cid = String(r.conversation_id ?? '');
+    const mtimeMs = parseTimestampMs(r.last_modified_time ?? r.last_user_input_time, nowMs);
+    const dateStr = formatDateYmd(mtimeMs);
+    const oldPath = byConvId.get(cid);
+    const title =
+      (typeof customTitles[cid] === 'string' && customTitles[cid].trim()) ||
+      (!isGenericTitle(r.title) && String(r.title).trim()) ||
+      (oldPath ? path.basename(oldPath, '.md') : '') ||
+      deriveTitleFromText(r.preview) ||
+      `Диалог — ${folder} (${dateStr})`;
+    const baseStem = sanitizeName(title, `Диалог — ${folder}`, 64);
+    let stem = oldPath ? path.basename(oldPath, '.md') : baseStem;
+    if (usedStems.has(stem.toLowerCase())) {
+      stem = `${baseStem} (${dateStr})`;
+    }
+    if (usedStems.has(stem.toLowerCase())) {
+      stem = `${baseStem} (${cid.slice(0, 8)})`;
+    }
+    usedStems.add(stem.toLowerCase());
+    return {
+      id: cid,
+      title,
+      mtimeMs,
+      relPath: `${folder}/Chats/${stem}`,
+    };
+  });
+
+  const latestMtimeMs = items.length > 0 ? Math.max(...items.map((x) => x.mtimeMs)) : nowMs;
+  const hubFilePath = path.join(VAULT_DIR, folder, `Antigravity — ${folder}.md`);
+  let workspacePath = '';
+  if (folder !== GENERAL_FOLDER) {
+    const proj = projects.list.find((p) => p.safeFolder === folder && p.workspacePath);
+    if (proj && fs.existsSync(proj.workspacePath)) {
+      workspacePath = proj.workspacePath;
+    } else {
+      for (const r of bucketRows) {
+        const decodedWs = decodeFileUri(extractFirstUri(r.workspace_uris));
+        if (decodedWs && fs.existsSync(decodedWs)) {
+          workspacePath = decodedWs;
+          break;
+        }
+      }
+    }
+  }
+  const hubContent = buildProjectHubContent(folder, workspacePath, items);
+  const hubRes = safeWriteAgFile(hubFilePath, hubContent, new Date(latestMtimeMs));
+  return hubRes.changed;
+}
+
+function buildArkIndex(projects, allRootRows, nowMs) {
+  const counts = new Map();
+  for (const proj of projects.list) {
+    if (!counts.has(proj.safeFolder)) counts.set(proj.safeFolder, 0);
+  }
+  if (!counts.has(GENERAL_FOLDER)) counts.set(GENERAL_FOLDER, 0);
+  for (const r of allRootRows) {
+    const f = resolveTargetFolder(r, projects);
+    counts.set(f, (counts.get(f) || 0) + 1);
+  }
+  const arkLines = [
+    '---',
+    'ag_sync: true',
+    'tags:',
+    '  - antigravity',
+    '  - ark',
+    '---',
+    '',
+    '# Ковчег — Antigravity',
+    '',
+    `Master index across **${counts.size}** project universes and **${allRootRows.length}** root conversations.`,
+    '',
+    '## Project Universes',
+    '',
+  ];
+  for (const [folder, count] of [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    arkLines.push(`- [[${folder}/Antigravity — ${folder}|${folder}]] (${count} chats)`);
+  }
+  const arkPath = path.join(VAULT_DIR, GENERAL_FOLDER, 'Ковчег — Antigravity.md');
+  safeWriteAgFile(arkPath, arkLines.join('\n'), new Date(nowMs));
+}
+
+function syncSingleConversation(convId, opts = {}) {
+  const t0 = performance.now();
+  const nowMs = opts.nowMs ?? Date.now();
+  const customTitles = opts.customTitles ?? loadCustomTitles();
+  const projects = loadProjects();
+
+  const dbData = withReadOnlyDb((db) => {
+    if (!db) return { row: null, ftsRows: [], neighborRows: [] };
+    const row =
+      db
+        .prepare(
+          `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, project_id, nesting_depth, parent_conversation_id
+           FROM conversation_summaries
+           WHERE conversation_id = ?`
+        )
+        .get(convId) || null;
+    if (
+      row &&
+      (Number(row.nesting_depth ?? 0) > 0 || String(row.parent_conversation_id ?? '').trim() !== '')
+    ) {
+      return { row, ftsRows: [], neighborRows: [], isSubagent: true };
+    }
+    let ftsRows = [];
+    try {
+      ftsRows = db
+        .prepare(
+          `SELECT conversation_id, title, user_body, agent_body
+           FROM conversations_fts
+           WHERE conversation_id = ?
+           ORDER BY chunk_index ASC`
+        )
+        .all(convId);
+    } catch {
+      ftsRows = [];
+    }
+    const neighborRows = db
+      .prepare(
+        `SELECT conversation_id, title, preview, last_modified_time, last_user_input_time, workspace_uris, project_id
+         FROM conversation_summaries
+         WHERE nesting_depth = 0 AND (parent_conversation_id = '' OR parent_conversation_id IS NULL)
+         ORDER BY last_modified_time ASC`
+      )
+      .all();
+    return { row, ftsRows, neighborRows, isSubagent: false };
+  });
+
+  if (dbData.isSubagent) {
+    return {
+      ok: true,
+      mode: 'single',
+      conversationId: convId,
+      folder: '',
+      skipped: true,
+      reason: 'subagent',
+      updated: false,
+      hubUpdated: false,
+      elapsedMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  let row = dbData.row;
+  const { turns, artifacts } = extractTranscriptDigest(
+    convId,
+    dbData.ftsRows,
+    opts.transcriptPath || ''
+  );
+
+  if (!row) {
+    if (turns.length === 0) {
+      return {
+        ok: true,
+        mode: 'single',
+        conversationId: convId,
+        folder: '',
+        skipped: true,
+        reason: 'empty',
+        updated: false,
+        hubUpdated: false,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+    row = {
+      conversation_id: convId,
+      title: '',
+      preview: '',
+      step_count: turns.length,
+      last_modified_time: nowMs,
+      last_user_input_time: nowMs,
+      workspace_uris: JSON.stringify(Array.isArray(opts.workspacePaths) ? opts.workspacePaths : []),
+      project_id: '',
+      nesting_depth: 0,
+      parent_conversation_id: '',
+    };
+  }
+
+  const folder = resolveTargetFolder(row, projects);
+  const hubRelPath = `${folder}/Antigravity — ${folder}`;
+  const hubFilePath = path.join(VAULT_DIR, folder, `Antigravity — ${folder}.md`);
+  const arkPath = path.join(VAULT_DIR, GENERAL_FOLDER, 'Ковчег — Antigravity.md');
+  const chatsDir = path.join(VAULT_DIR, folder, 'Chats');
+  const { byConvId, userStems } = scanExistingChatsDir(chatsDir);
+  const oldPath = byConvId.get(convId);
+
+  const mtimeMs = parseTimestampMs(row.last_modified_time ?? row.last_user_input_time, nowMs);
+  const dateStr = formatDateYmd(mtimeMs);
+  const id8 = convId.slice(0, 8);
+  const title = resolveChatTitle(
+    convId,
+    String(row.title || ''),
+    String(row.preview || ''),
+    turns,
+    dbData.ftsRows,
+    customTitles,
+    folder,
+    dateStr
+  );
+
+  const otherStems = new Set(userStems);
+  for (const [cid, p] of byConvId.entries()) {
+    if (cid !== convId) {
+      otherStems.add(path.basename(p, '.md').toLowerCase());
+    }
+  }
+  const baseStem = sanitizeName(title, `Диалог — ${folder}`, 64);
+  let noteStem = baseStem;
+  if (otherStems.has(noteStem.toLowerCase())) {
+    noteStem = `${baseStem} (${dateStr})`;
+  }
+  if (otherStems.has(noteStem.toLowerCase())) {
+    noteStem = `${baseStem} (${id8})`;
+  }
+
+  const sameFolderRows = dbData.neighborRows.filter((r) => resolveTargetFolder(r, projects) === folder);
+  const idxInFolder = sameFolderRows.findIndex((r) => String(r.conversation_id) === convId);
+  const mapNeighbor = (r) => {
+    if (!r) return null;
+    const cid = String(r.conversation_id);
+    const nOld = byConvId.get(cid);
+    const nDate = formatDateYmd(parseTimestampMs(r.last_modified_time ?? r.last_user_input_time, nowMs));
+    const nTitle =
+      (typeof customTitles[cid] === 'string' && customTitles[cid].trim()) ||
+      (!isGenericTitle(r.title) && String(r.title).trim()) ||
+      (nOld ? path.basename(nOld, '.md') : '') ||
+      deriveTitleFromText(r.preview) ||
+      `Диалог — ${folder} (${nDate})`;
+    const nStem = nOld ? path.basename(nOld, '.md') : sanitizeName(nTitle, `Диалог — ${folder}`, 64);
+    return { relPath: `${folder}/Chats/${nStem}`, title: nTitle };
+  };
+  const prevChat = idxInFolder > 0 ? mapNeighbor(sameFolderRows[idxInFolder - 1]) : null;
+  const nextChat =
+    idxInFolder >= 0 && idxInFolder < sameFolderRows.length - 1
+      ? mapNeighbor(sameFolderRows[idxInFolder + 1])
+      : null;
+
+  const chat = {
+    id: convId,
+    title,
+    preview: String(row.preview || ''),
+    stepCount: Number(row.step_count ?? 0),
+    mtimeMs,
+    dateStr,
+    id8,
+    noteStem,
+    relPath: `${folder}/Chats/${noteStem}`,
+    turns,
+    artifacts,
+  };
+
+  const chatFilePath = path.join(chatsDir, `${noteStem}.md`);
+  const content = buildChatNoteContent(chat, folder, hubRelPath, prevChat, nextChat);
+  const writeRes = safeWriteAgFile(chatFilePath, content, new Date(mtimeMs));
+
+  const renamed = Boolean(
+    oldPath && path.resolve(oldPath).toLowerCase() !== path.resolve(chatFilePath).toLowerCase()
+  );
+  if (writeRes.ok && renamed && isAgSyncFile(oldPath)) {
+    try {
+      fs.unlinkSync(oldPath);
+    } catch {
+      // Ignore unlink race
+    }
+  }
+
+  const hubExisted = fs.existsSync(hubFilePath);
+  let hubUpdated = false;
+  if (!oldPath || renamed || !hubExisted) {
+    const allRootRows = dbData.neighborRows.some((r) => String(r.conversation_id) === convId)
+      ? dbData.neighborRows
+      : [...dbData.neighborRows, row];
+    hubUpdated = buildHubAndArkSingle(folder, projects, allRootRows, customTitles, nowMs);
+    if (!hubExisted || !fs.existsSync(arkPath)) {
+      buildArkIndex(projects, allRootRows, nowMs);
+    }
+  }
+
+  return {
+    ok: true,
+    mode: 'single',
+    conversationId: convId,
+    folder,
+    skipped: false,
+    updated: writeRes.changed || renamed,
+    hubUpdated,
+    elapsedMs: Math.round(performance.now() - t0),
+  };
+}
+
+function runFullSync(customTitles) {
   const nowMs = Date.now();
-  const customTitles = loadCustomTitles();
-  applyCliSetTitle(customTitles);
   const projects = loadProjects();
   const folderMap = new Map();
 
@@ -431,101 +916,77 @@ function main() {
     if (!folderMap.has(proj.safeFolder)) {
       folderMap.set(proj.safeFolder, {
         safeFolder: proj.safeFolder,
+        workspacePath: proj.workspacePath || '',
         latestMtimeMs: proj.mtimeMs,
         chats: [],
       });
+    } else if (proj.workspacePath && !folderMap.get(proj.safeFolder).workspacePath) {
+      folderMap.get(proj.safeFolder).workspacePath = proj.workspacePath;
     }
   }
   if (!folderMap.has(GENERAL_FOLDER)) {
     folderMap.set(GENERAL_FOLDER, {
       safeFolder: GENERAL_FOLDER,
+      workspacePath: '',
       latestMtimeMs: nowMs,
       chats: [],
     });
   }
 
-  let rows = [];
-  const ftsByConv = new Map();
-  if (fs.existsSync(DB_PATH)) {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-sync-'));
-    const tmpDb = path.join(tmpDir, 'conversation_summaries.db');
-    let db = null;
+  const { rows, ftsByConv } = withReadOnlyDb((db) => {
+    if (!db) return { rows: [], ftsByConv: new Map() };
+    const r = db
+      .prepare(
+        `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, project_id
+         FROM conversation_summaries
+         WHERE nesting_depth = 0 AND (parent_conversation_id = '' OR parent_conversation_id IS NULL)
+         ORDER BY last_modified_time ASC`
+      )
+      .all();
+    const map = new Map();
     try {
-      fs.copyFileSync(DB_PATH, tmpDb);
-      for (const suffix of ['-wal', '-shm']) {
-        const sidecar = `${DB_PATH}${suffix}`;
-        if (fs.existsSync(sidecar)) {
-          fs.copyFileSync(sidecar, `${tmpDb}${suffix}`);
-        }
-      }
-      db = new DatabaseSync(tmpDb, { open: true, readOnly: true });
-      rows = db
+      const ftsAll = db
         .prepare(
-          `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, project_id
-           FROM conversation_summaries
-           WHERE nesting_depth = 0 AND (parent_conversation_id = '' OR parent_conversation_id IS NULL)
-           ORDER BY last_modified_time ASC`
+          `SELECT conversation_id, title, user_body, agent_body
+           FROM conversations_fts
+           ORDER BY conversation_id ASC, chunk_index ASC`
         )
         .all();
-
-      try {
-        const ftsAll = db
-          .prepare(
-            `SELECT conversation_id, title, user_body, agent_body
-             FROM conversations_fts
-             ORDER BY conversation_id ASC, chunk_index ASC`
-          )
-          .all();
-        for (const chunk of ftsAll) {
-          const cid = String(chunk.conversation_id ?? '');
-          if (!cid) continue;
-          let list = ftsByConv.get(cid);
-          if (!list) {
-            list = [];
-            ftsByConv.set(cid, list);
-          }
-          list.push(chunk);
+      for (const chunk of ftsAll) {
+        const cid = String(chunk.conversation_id ?? '');
+        if (!cid) continue;
+        let list = map.get(cid);
+        if (!list) {
+          list = [];
+          map.set(cid, list);
         }
-      } catch {
-        // conversations_fts table optional
+        list.push(chunk);
       }
-    } finally {
-      try {
-        db?.close();
-      } catch {
-        // Ignore close error
-      }
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // conversations_fts table optional
     }
-  }
+    return { rows: r, ftsByConv: map };
+  });
 
   for (const row of rows) {
     const convId = String(row.conversation_id ?? '');
     if (!convId) continue;
 
-    let targetFolder = GENERAL_FOLDER;
-    const projMatch = row.project_id ? projects.byId.get(String(row.project_id)) : null;
-    if (projMatch) {
-      targetFolder = projMatch.safeFolder;
-    } else {
-      const firstUri = extractFirstUri(row.workspace_uris);
-      const decodedWs = decodeFileUri(firstUri);
-      if (decodedWs) {
-        const wsMatch = projects.byWorkspace.get(path.resolve(decodedWs).toLowerCase());
-        if (wsMatch) {
-          targetFolder = wsMatch.safeFolder;
-        } else {
-          targetFolder = sanitizeName(path.basename(decodedWs), GENERAL_FOLDER, 70);
-        }
-      }
-    }
+    const targetFolder = resolveTargetFolder(row, projects);
 
     if (!folderMap.has(targetFolder)) {
+      const decodedWs = decodeFileUri(extractFirstUri(row.workspace_uris));
       folderMap.set(targetFolder, {
         safeFolder: targetFolder,
+        workspacePath: decodedWs && fs.existsSync(decodedWs) ? decodedWs : '',
         latestMtimeMs: nowMs,
         chats: [],
       });
+    } else if (targetFolder !== GENERAL_FOLDER && !folderMap.get(targetFolder).workspacePath) {
+      const decodedWs = decodeFileUri(extractFirstUri(row.workspace_uris));
+      if (decodedWs && fs.existsSync(decodedWs)) {
+        folderMap.get(targetFolder).workspacePath = decodedWs;
+      }
     }
 
     const mtimeMs = parseTimestampMs(
@@ -617,54 +1078,12 @@ function main() {
       const chat = bucket.chats[i];
       const prevChat = i > 0 ? bucket.chats[i - 1] : null;
       const nextChat = i < bucket.chats.length - 1 ? bucket.chats[i + 1] : null;
-      const { turns, artifacts } = chat;
-
-      const lines = [
-        '---',
-        'ag_sync: true',
-        `conversation_id: "${chat.id}"`,
-        `project: "${folder.replace(/"/g, '\\"')}"`,
-        `date: "${chat.dateStr}"`,
-        `step_count: ${chat.stepCount}`,
-        'tags:',
-        '  - antigravity',
-        '  - chat',
-        '---',
-        '',
-        `# ${chat.title}`,
-        '',
-        `- **Project Hub:** [[${hubRelPath}|Antigravity — ${folder}]]`,
-        `- **Master Ark:** [[${GENERAL_FOLDER}/Ковчег — Antigravity|Ковчег — Antigravity]]`,
-      ];
-
-      if (prevChat) {
-        lines.push(`- **Previous Chat:** [[${prevChat.relPath}|${prevChat.title}]]`);
-      }
-      if (nextChat) {
-        lines.push(`- **Next Chat:** [[${nextChat.relPath}|${nextChat.title}]]`);
-      }
-
-      if (chat.preview.trim()) {
-        lines.push('', '## Summary', '', chat.preview.trim());
-      }
-
-      if (artifacts.length > 0) {
-        lines.push('', '## Artifacts', '');
-        for (const art of artifacts) {
-          lines.push(`- \`${art}\``);
-        }
-      }
-
-      if (turns.length > 0) {
-        lines.push('', '## Transcript Digest', '');
-        for (const turn of turns) {
-          lines.push(`### ${turn.speaker}`, '', turn.text, '');
-        }
-      }
+      const { turns } = chat;
 
       const chatFilePath = path.join(chatsDir, `${chat.noteStem}.md`);
       const chatDate = new Date(chat.mtimeMs);
-      if (safeWriteAgFile(chatFilePath, lines.join('\n'), chatDate)) {
+      const content = buildChatNoteContent(chat, folder, hubRelPath, prevChat, nextChat);
+      if (safeWriteAgFile(chatFilePath, content, chatDate).ok) {
         const oldPath = byConvId.get(chat.id);
         if (
           oldPath &&
@@ -697,35 +1116,8 @@ function main() {
       }
     }
 
-    const hubLines = [
-      '---',
-      'ag_sync: true',
-      `project: "${folder.replace(/"/g, '\\"')}"`,
-      `chat_count: ${bucket.chats.length}`,
-      'tags:',
-      '  - antigravity',
-      '  - project-hub',
-      '---',
-      '',
-      `# Antigravity — ${folder}`,
-      '',
-      `- **Master Ark:** [[${GENERAL_FOLDER}/Ковчег — Antigravity|Ковчег — Antigravity]]`,
-      `- **Total Chats:** ${bucket.chats.length}`,
-      '',
-      '## Project Chats',
-      '',
-    ];
-
-    if (bucket.chats.length === 0) {
-      hubLines.push('_No root conversations recorded yet._');
-    } else {
-      for (let i = bucket.chats.length - 1; i >= 0; i--) {
-        const chat = bucket.chats[i];
-        hubLines.push(`- [[${chat.relPath}|${chat.title}]]`);
-      }
-    }
-
-    safeWriteAgFile(hubFilePath, hubLines.join('\n'), new Date(bucket.latestMtimeMs));
+    const hubContent = buildProjectHubContent(folder, bucket.workspacePath || '', bucket.chats);
+    safeWriteAgFile(hubFilePath, hubContent, new Date(bucket.latestMtimeMs));
   }
 
   const arkLines = [
@@ -766,6 +1158,63 @@ function main() {
       blackhole,
     })
   );
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const customTitles = loadCustomTitles();
+
+  if (args.includes('--hook')) {
+    try {
+      const rawStdin = fs.readFileSync(0, 'utf8').trim();
+      if (rawStdin) {
+        const payload = JSON.parse(rawStdin);
+        const convId = String(payload?.conversationId ?? '').trim();
+        const reason = String(payload?.terminationReason ?? '').trim();
+        if (convId && reason !== 'USER_CANCELED') {
+          syncSingleConversation(convId, {
+            workspacePaths: Array.isArray(payload?.workspacePaths) ? payload.workspacePaths : [],
+            transcriptPath: String(payload?.transcriptPath ?? ''),
+            customTitles,
+          });
+        }
+      }
+    } catch {
+      // Never break the agent Stop hook lifecycle
+    }
+    process.stdout.write('{"decision":"allow"}\n');
+    return;
+  }
+
+  const titleConvId = applyCliSetTitle(customTitles);
+  if (titleConvId) {
+    console.log(JSON.stringify(syncSingleConversation(titleConvId, { customTitles })));
+    return;
+  }
+
+  const convIdx = args.indexOf('--conversation');
+  if (convIdx !== -1) {
+    const convId = String(args[convIdx + 1] ?? '').trim();
+    if (!convId) {
+      console.log(JSON.stringify({ ok: false, error: 'Missing conversation id' }));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify(syncSingleConversation(convId, { customTitles })));
+    return;
+  }
+
+  if (args.includes('--latest')) {
+    const convId = resolveLatestConversationId();
+    if (!convId) {
+      console.log(JSON.stringify({ ok: true, mode: 'single', skipped: true, reason: 'none' }));
+      return;
+    }
+    console.log(JSON.stringify(syncSingleConversation(convId, { customTitles })));
+    return;
+  }
+
+  runFullSync(customTitles);
 }
 
 main();

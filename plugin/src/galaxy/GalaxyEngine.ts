@@ -27,6 +27,7 @@ import {
   createProtoplanetaryDiskMaterial,
   createQuasarCoreMaterial,
   createSchwarzschildBlackHoleMaterial,
+  createSkyStarfieldMaterial,
   createStarBillboardMaterial,
   createStarkHoloSphereMaterial,
   createStraightPolarJetMaterial,
@@ -49,34 +50,34 @@ interface QualityConfig {
 
 const QUALITY_PRESETS: Record<QualityLevel, QualityConfig> = {
   low: {
-    bulgePerGalaxy: 1800,
-    armsPerGalaxy: 3600,
-    hiiPerGalaxy: 260,
-    dustPerGalaxy: 650,
-    webParticles: 14000,
-    bloomStrength: 0.4,
-    bloomRadius: 0.38,
-    bloomThreshold: 0.76,
-  },
-  medium: {
-    bulgePerGalaxy: 2400,
+    bulgePerGalaxy: 2000,
     armsPerGalaxy: 5200,
-    hiiPerGalaxy: 380,
-    dustPerGalaxy: 900,
-    webParticles: 20000,
-    bloomStrength: 0.44,
-    bloomRadius: 0.4,
-    bloomThreshold: 0.75,
-  },
-  high: {
-    bulgePerGalaxy: 3000,
-    armsPerGalaxy: 7000,
-    hiiPerGalaxy: 520,
-    dustPerGalaxy: 1250,
-    webParticles: 26000,
+    hiiPerGalaxy: 340,
+    dustPerGalaxy: 850,
+    webParticles: 16000,
     bloomStrength: 0.48,
     bloomRadius: 0.42,
-    bloomThreshold: 0.74,
+    bloomThreshold: 1.05,
+  },
+  medium: {
+    bulgePerGalaxy: 3400,
+    armsPerGalaxy: 9000,
+    hiiPerGalaxy: 600,
+    dustPerGalaxy: 1400,
+    webParticles: 26000,
+    bloomStrength: 0.56,
+    bloomRadius: 0.48,
+    bloomThreshold: 1.04,
+  },
+  high: {
+    bulgePerGalaxy: 5200,
+    armsPerGalaxy: 14000,
+    hiiPerGalaxy: 900,
+    dustPerGalaxy: 2200,
+    webParticles: 38000,
+    bloomStrength: 0.62,
+    bloomRadius: 0.52,
+    bloomThreshold: 1.02,
   },
 };
 
@@ -114,6 +115,7 @@ export class GalaxyEngine {
   private readonly bhShadowScene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly composerTarget: THREE.WebGLRenderTarget;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
   private readonly controls: OrbitControls;
@@ -133,6 +135,7 @@ export class GalaxyEngine {
 
   // Multi-Galaxy Volumetric Layers
   private readonly galaxyLayerGroup = new THREE.Group();
+  private skyStarsPoints: THREE.Points | null = null;
   private galaxyPoints: THREE.Points | null = null;
   private hiiPoints: THREE.Points | null = null;
   private dustPoints: THREE.Points | null = null;
@@ -142,6 +145,7 @@ export class GalaxyEngine {
   private galaxyHitMesh: THREE.InstancedMesh | null = null;
   private readonly galaxyHitGeometry: THREE.SphereGeometry;
 
+  private readonly skyStarMaterial: THREE.ShaderMaterial;
   private readonly galaxyMaterial: THREE.ShaderMaterial;
   private readonly hiiMaterial: THREE.ShaderMaterial;
   private readonly dustMaterial: THREE.ShaderMaterial;
@@ -276,7 +280,7 @@ export class GalaxyEngine {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x030407);
+    this.scene.background = new THREE.Color(0x010204);
     this.bhShadowScene = new THREE.Scene();
 
     this.camera = new THREE.PerspectiveCamera(50, width / height, 0.2, 8500);
@@ -290,14 +294,23 @@ export class GalaxyEngine {
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
     const preset = QUALITY_PRESETS[this.quality];
-    this.composer = new EffectComposer(this.renderer);
+    this.composerTarget = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.floor(width * dpr)),
+      Math.max(1, Math.floor(height * dpr)),
+      {
+        type: THREE.HalfFloatType,
+      },
+    );
+    this.composer = new EffectComposer(this.renderer, this.composerTarget);
+    this.composer.setPixelRatio(dpr);
+    this.composer.setSize(width, height);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
@@ -325,6 +338,10 @@ export class GalaxyEngine {
     this.scene.add(this.cosmicWebGroup);
 
     // Volumetric multi-galaxy materials
+    this.skyStarMaterial = createSkyStarfieldMaterial();
+    this.skyStarMaterial.uniforms.uPixelRatio.value = dpr;
+    this.buildSkyStarfield();
+
     this.galaxyMaterial = createGalaxyPointsMaterial();
     this.galaxyMaterial.uniforms.uPixelRatio.value = dpr;
 
@@ -829,6 +846,67 @@ export class GalaxyEngine {
     this.cosmicWebGroup.add(arcMesh);
   }
 
+  private buildSkyStarfield(): void {
+    const count = 6500;
+    const pos = new Float32Array(count * 3);
+    const temp = new Float32Array(count);
+    const lum = new Float32Array(count);
+    const size = new Float32Array(count);
+    const phase = new Float32Array(count);
+
+    let seed = 771931;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      const r = 2100 + rand() * 1500;
+      const theta = rand() * Math.PI * 2;
+      let cosPhi = rand() * 2 - 1;
+      // 35% of stars concentrate near a subtle background galactic plane
+      if (rand() < 0.35) {
+        cosPhi = Math.pow(rand(), 2.2) * (rand() < 0.5 ? 1 : -1) * 0.32;
+      }
+      const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
+      // Slight celestial band tilt
+      const lx = r * sinPhi * Math.cos(theta);
+      const ly = r * cosPhi;
+      const lz = r * sinPhi * Math.sin(theta);
+      rotateEulerXZ(lx, ly, lz, 0.52, -0.34, this.tmpVec3);
+      pos[i3] = this.tmpVec3.x;
+      pos[i3 + 1] = this.tmpVec3.y;
+      pos[i3 + 2] = this.tmpVec3.z;
+
+      const starLum = Math.pow(rand(), 4.2);
+      lum[i] = starLum;
+      size[i] = 0.9 + starLum * 3.8;
+      // Salpeter-weighted blackbody temperatures (mostly K/G/F, rare hot O/B blue)
+      const tPick = rand();
+      temp[i] =
+        tPick < 0.25
+          ? 2800 + rand() * 1400
+          : tPick < 0.65
+            ? 4400 + rand() * 2400
+            : tPick < 0.9
+              ? 6800 + rand() * 4200
+              : 11000 + rand() * 11000;
+      phase[i] = rand() * 6.2831;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aTemp', new THREE.BufferAttribute(temp, 1));
+    geo.setAttribute('aLum', new THREE.BufferAttribute(lum, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+    this.skyStarsPoints = new THREE.Points(geo, this.skyStarMaterial);
+    this.skyStarsPoints.frustumCulled = false;
+    this.skyStarsPoints.renderOrder = -1;
+    this.scene.add(this.skyStarsPoints);
+  }
+
   private disposeGalaxyLayer(mesh: THREE.Points | null): void {
     if (!mesh) return;
     this.galaxyLayerGroup.remove(mesh);
@@ -873,6 +951,7 @@ export class GalaxyEngine {
     const gSize = new Float32Array(totalMain);
     const gPhase = new Float32Array(totalMain);
     const gAlpha = new Float32Array(totalMain);
+    const gLum = new Float32Array(totalMain);
     const gKepler = new Float32Array(totalMain);
     const gGalIdx = new Float32Array(totalMain);
     const gCenter = new Float32Array(totalMain * 3);
@@ -897,21 +976,22 @@ export class GalaxyEngine {
     const dGalIdx = new Float32Array(totalDust);
     const dCenter = new Float32Array(totalDust * 3);
     const dNormal = new Float32Array(totalDust * 3);
+    const dTan = new Float32Array(totalDust * 3);
 
-    const bulgeHot = new THREE.Color(0xfff8e6);
-    const bulgeMid = new THREE.Color(0xf5bc54);
-    const bulgeEdge = new THREE.Color(0xb86b20);
-    const armWhite = new THREE.Color(0xeef6ff);
-    const armSilver = new THREE.Color(0xa8ceff);
-    const armBlue = new THREE.Color(0x6a9eff);
+    const bulgeHot = new THREE.Color(0xfff4d8);
+    const bulgeMid = new THREE.Color(0xe89b32);
+    const bulgeEdge = new THREE.Color(0x8c3f0c);
+    const armWhite = new THREE.Color(0xf2f7ff);
+    const armSilver = new THREE.Color(0x7db4ff);
+    const armBlue = new THREE.Color(0x3468e8);
 
-    const hiiCrimson = new THREE.Color(0xe61e54);
-    const hiiRose = new THREE.Color(0xff3e74);
-    const hiiTeal = new THREE.Color(0x1fc8ba);
-    const hiiBrightTeal = new THREE.Color(0x64efe0);
+    const hiiCrimson = new THREE.Color(0xd91042);
+    const hiiRose = new THREE.Color(0xff2e6b);
+    const hiiTeal = new THREE.Color(0x12b8a8);
+    const hiiBrightTeal = new THREE.Color(0x4be8d8);
 
-    const dustBlack = new THREE.Color(0x080403);
-    const dustBrown = new THREE.Color(0x180b06);
+    const dustBlack = new THREE.Color(0x050201);
+    const dustBrown = new THREE.Color(0x140804);
     const tmpCol = new THREE.Color();
 
     const barHalfLen = 28;
@@ -954,6 +1034,7 @@ export class GalaxyEngine {
         lz: number,
         size: number,
         alpha: number,
+        lum: number,
         kepler: number,
       ) => {
         const idx = gCursor++;
@@ -967,6 +1048,7 @@ export class GalaxyEngine {
         gCol[i3 + 2] = tmpCol.b;
         gSize[idx] = size;
         gAlpha[idx] = alpha;
+        gLum[idx] = lum;
         gPhase[idx] = rand() * 6.28;
         gKepler[idx] = kepler;
         gGalIdx[idx] = gal.index;
@@ -978,9 +1060,11 @@ export class GalaxyEngine {
         gNormal[i3 + 2] = gal.normal.z;
       };
 
-      // Honey-gold bulge & bar
+      // Honey-gold bulge & bar (Salpeter IMF)
       for (let i = 0; i < bulgePerGalaxy; i++) {
         const isBar = i > bulgePerGalaxy * 0.65;
+        const lum = Math.pow(rand(), 3.6);
+        const imfSize = lum > 0.85 ? 3.2 + (lum - 0.85) * 18.0 : 0.85 + rand() * 1.15;
         if (!isBar) {
           const r = Math.pow(rand(), 1.85) * 26;
           const theta = rand() * Math.PI * 2;
@@ -992,8 +1076,9 @@ export class GalaxyEngine {
             r * sinPhi * Math.cos(theta) * 1.15,
             r * cosPhi * 0.54,
             r * sinPhi * Math.sin(theta) * 0.92,
-            1.6 + rand() * 3.0,
-            0.38 + (1 - t) * 0.34,
+            imfSize,
+            0.34 + (1 - t) * 0.34,
+            lum,
             1.0,
           );
         } else {
@@ -1001,11 +1086,11 @@ export class GalaxyEngine {
           const perp = (rand() - 0.5) * 9.0 * (1 - Math.abs(along) / (barHalfLen * 1.3));
           const t = Math.abs(along) / barHalfLen;
           tmpCol.copy(bulgeMid).lerp(bulgeEdge, t * 0.72);
-          writeMain(along, (rand() - 0.5) * 4.2, perp, 1.4 + rand() * 2.5, 0.32 + (1 - t) * 0.24, 1.0);
+          writeMain(along, (rand() - 0.5) * 4.2, perp, imfSize, 0.30 + (1 - t) * 0.24, lum, 1.0);
         }
       }
 
-      // Lacy silver-blue arms
+      // Lacy silver-blue arms (Salpeter IMF + sparkling OB supergiants)
       for (let i = 0; i < armsPerGalaxy; i++) {
         const armIdx = i % 4;
         const isMajor = armIdx % 2 === 0;
@@ -1025,13 +1110,16 @@ export class GalaxyEngine {
           Math.sin(t * 28.0 + armIdx * 2.2) * 0.09 +
           (rand() - 0.5) * (0.18 + t * 0.32);
 
+        const lum = Math.pow(rand(), 3.6);
+        const imfSize = lum > 0.85 ? 3.2 + (lum - 0.85) * 20.0 : 0.85 + rand() * 1.15;
         tmpCol.copy(armWhite).lerp(armSilver, Math.min(1, t * 1.15)).lerp(armBlue, Math.max(0, t - 0.35));
         writeMain(
           Math.cos(angle) * radius + (rand() - 0.5) * 4.0,
           (rand() - 0.5) * (3.8 - t * 2.2),
           Math.sin(angle) * radius + (rand() - 0.5) * 4.0,
-          1.2 + rand() * 2.6,
+          imfSize,
           (isMajor ? 0.34 : 0.24) * (1.0 - t * 0.48),
+          lum,
           1.0,
         );
       }
@@ -1049,13 +1137,15 @@ export class GalaxyEngine {
           const localR = Math.pow(rand(), 1.6) * 4.2;
           const la = rand() * Math.PI * 2;
           const lp = (rand() - 0.5) * Math.PI;
+          const lum = Math.pow(rand(), 3.6);
           tmpCol.copy(bulgeHot).lerp(bulgeMid, localR / 4.2);
           writeMain(
             cx + Math.cos(la) * Math.cos(lp) * localR,
             cy + Math.sin(lp) * localR,
             cz + Math.sin(la) * Math.cos(lp) * localR,
-            1.2 + rand() * 1.8,
-            0.42 + rand() * 0.34,
+            lum > 0.85 ? 2.8 + (lum - 0.85) * 14.0 : 0.85 + rand() * 1.1,
+            0.40 + rand() * 0.34,
+            lum,
             0.0,
           );
         }
@@ -1116,6 +1206,8 @@ export class GalaxyEngine {
         let lx: number;
         let ly: number;
         let lz: number;
+        let tx: number;
+        let tz: number;
         let size: number;
         let alpha: number;
 
@@ -1125,8 +1217,10 @@ export class GalaxyEngine {
           lx = Math.cos(a) * r;
           ly = (rand() - 0.5) * 2.2;
           lz = Math.sin(a) * r;
-          size = 8.0 + rand() * 10.0;
-          alpha = 0.5 + rand() * 0.25;
+          tx = -Math.sin(a);
+          tz = Math.cos(a);
+          size = 9.0 + rand() * 11.0;
+          alpha = 0.54 + rand() * 0.25;
         } else {
           const armIdx = i % 4;
           const isMajor = armIdx % 2 === 0;
@@ -1141,14 +1235,24 @@ export class GalaxyEngine {
           lx = Math.cos(angle) * radius;
           ly = (rand() - 0.5) * 2.0;
           lz = Math.sin(angle) * radius;
-          size = 7.0 + rand() * 9.5;
-          alpha = 0.42 + (1 - t) * 0.26;
+          const rawTx = -Math.sin(angle) + 0.32 * Math.cos(angle);
+          const rawTz = Math.cos(angle) + 0.32 * Math.sin(angle);
+          const tLen = Math.hypot(rawTx, rawTz) || 1;
+          tx = rawTx / tLen;
+          tz = rawTz / tLen;
+          size = 8.0 + rand() * 10.5;
+          alpha = 0.46 + (1 - t) * 0.28;
         }
 
         rotateEulerXZ(lx, ly, lz, gal.tiltX, gal.tiltZ, this.tmpVec3);
         dPos[i3] = gal.center.x + this.tmpVec3.x;
         dPos[i3 + 1] = gal.center.y + this.tmpVec3.y;
         dPos[i3 + 2] = gal.center.z + this.tmpVec3.z;
+
+        rotateEulerXZ(tx, 0, tz, gal.tiltX, gal.tiltZ, this.tmpVec3B);
+        dTan[i3] = this.tmpVec3B.x;
+        dTan[i3 + 1] = this.tmpVec3B.y;
+        dTan[i3 + 2] = this.tmpVec3B.z;
 
         tmpCol.copy(rand() < 0.55 ? dustBlack : dustBrown);
         dCol[i3] = tmpCol.r;
@@ -1177,6 +1281,7 @@ export class GalaxyEngine {
     gGeo.setAttribute('aSize', new THREE.BufferAttribute(gSize, 1));
     gGeo.setAttribute('aPhase', new THREE.BufferAttribute(gPhase, 1));
     gGeo.setAttribute('aAlpha', new THREE.BufferAttribute(gAlpha, 1));
+    gGeo.setAttribute('aLum', new THREE.BufferAttribute(gLum, 1));
     gGeo.setAttribute('aKepler', new THREE.BufferAttribute(gKepler, 1));
     gGeo.setAttribute('aGalaxyIndex', new THREE.BufferAttribute(gGalIdx, 1));
     gGeo.setAttribute('aGalaxyCenter', new THREE.BufferAttribute(gCenter, 3));
@@ -1209,6 +1314,7 @@ export class GalaxyEngine {
     dGeo.setAttribute('aGalaxyIndex', new THREE.BufferAttribute(dGalIdx, 1));
     dGeo.setAttribute('aGalaxyCenter', new THREE.BufferAttribute(dCenter, 3));
     dGeo.setAttribute('aGalaxyNormal', new THREE.BufferAttribute(dNormal, 3));
+    dGeo.setAttribute('aTangent', new THREE.BufferAttribute(dTan, 3));
     this.dustPoints = new THREE.Points(dGeo, this.dustMaterial);
     this.dustPoints.frustumCulled = false;
     this.dustPoints.renderOrder = 2;
@@ -1482,7 +1588,7 @@ export class GalaxyEngine {
         this.getNodeWorldPos(node.id, this.tmpVec3);
         const degreeBoost = Math.min(0.8, node.degree * 0.1);
         const hitRadius = 1.6 + node.brightness * 0.6 + degreeBoost * 0.5;
-        const bbScale = 9.5 + node.brightness * 7.5 + degreeBoost * 3.5;
+        const bbScale = 13.5 + node.brightness * 9.5 + degreeBoost * 4.5;
         const holoScale = 2.1 + node.brightness * 1.4 + degreeBoost * 0.9;
 
         this.tmpDummy.position.copy(this.tmpVec3);
@@ -1597,7 +1703,7 @@ export class GalaxyEngine {
         this.getNodeWorldPos(node.id, this.tmpVec3);
         const degreeBoost = Math.min(0.8, node.degree * 0.1);
         const hitRadius = 1.6 + node.brightness * 0.6 + degreeBoost * 0.5;
-        const bbScale = 9.5 + node.brightness * 7.5 + degreeBoost * 3.5;
+        const bbScale = 13.5 + node.brightness * 9.5 + degreeBoost * 4.5;
         const holoScale = 2.1 + node.brightness * 1.4 + degreeBoost * 0.9;
 
         this.tmpDummy.position.copy(this.tmpVec3);
@@ -1907,7 +2013,9 @@ export class GalaxyEngine {
 
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height);
+    this.composer.setPixelRatio(dpr);
     this.composer.setSize(width, height);
+    this.skyStarMaterial.uniforms.uPixelRatio.value = dpr;
     this.galaxyMaterial.uniforms.uPixelRatio.value = dpr;
     this.hiiMaterial.uniforms.uPixelRatio.value = dpr;
     this.dustMaterial.uniforms.uPixelRatio.value = dpr;
@@ -2466,6 +2574,9 @@ export class GalaxyEngine {
     this.webLensingArcsMaterial.uniforms.uTime.value = elapsed;
     this.webLensingArcsMaterial.uniforms.uDim.value = this.currentDim;
 
+    this.skyStarMaterial.uniforms.uTime.value = elapsed;
+    this.skyStarMaterial.uniforms.uDim.value = this.currentDim;
+    this.skyStarMaterial.uniforms.uHoloMode.value = this.currentHolo;
     this.galaxyMaterial.uniforms.uTime.value = elapsed;
     this.galaxyMaterial.uniforms.uDim.value = this.currentDim;
     this.galaxyMaterial.uniforms.uHoloMode.value = this.currentHolo;
@@ -2634,6 +2745,12 @@ export class GalaxyEngine {
     this.heroShadowMesh.geometry.dispose();
     this.heroShadowMaterial.dispose();
 
+    if (this.skyStarsPoints) {
+      this.scene.remove(this.skyStarsPoints);
+      this.skyStarsPoints.geometry.dispose();
+      this.skyStarsPoints = null;
+    }
+    this.skyStarMaterial.dispose();
     this.galaxyMaterial.dispose();
     this.hiiMaterial.dispose();
     this.dustMaterial.dispose();
@@ -2642,6 +2759,7 @@ export class GalaxyEngine {
     this.inactiveLinksMaterial.dispose();
     this.highlightLinksMaterial.dispose();
 
+    this.composerTarget.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
