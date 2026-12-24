@@ -1,6 +1,34 @@
-import type { App, TFile } from 'obsidian';
+import type { App, TAbstractFile, TFile } from 'obsidian';
 import { computeLifecycle } from './galaxy/lifecycle';
 import type { GalaxyData, NoteLink, NoteNode } from './types';
+
+function isMarkdownTFile(file: TAbstractFile | null): file is TFile {
+  return (
+    file !== null &&
+    'stat' in file &&
+    'extension' in file &&
+    typeof (file as TFile).extension === 'string' &&
+    (file as TFile).extension.toLowerCase() === 'md'
+  );
+}
+
+export async function resurrectObsidianNote(
+  app: App,
+  nodeId: string,
+): Promise<boolean> {
+  const file = app.vault.getAbstractFileByPath(nodeId);
+  if (!isMarkdownTFile(file)) {
+    return false;
+  }
+
+  const content = await app.vault.read(file);
+  await app.vault.modify(file, content, {
+    mtime: Date.now(),
+    ctime: file.stat.ctime,
+  });
+  await app.workspace.openLinkText(file.path, '', true);
+  return true;
+}
 
 function extractTags(app: App, file: TFile): string[] {
   const cache = app.metadataCache.getFileCache(file);

@@ -1,3 +1,4 @@
+import { computeVaultHealth, type VaultHealthSummary } from '../galaxy/filter';
 import type { LifecycleStage, NoteLink, NoteNode } from '../types';
 
 export interface ArkOverlayOptions {
@@ -6,9 +7,11 @@ export interface ArkOverlayOptions {
   onSelectFolder?: (folder: string) => void;
   onClose: () => void;
   onSelectStar: (nodeId: string) => void;
+  onResurrectStar?: (nodeId: string) => void;
+  onRandomForgotten?: () => void;
 }
 
-type StageFilter = 'all' | LifecycleStage;
+export type StageFilter = 'all' | LifecycleStage | 'orphans';
 
 const FILTERS: { id: StageFilter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -16,12 +19,13 @@ const FILTERS: { id: StageFilter; label: string }[] = [
   { id: 'warm', label: 'Warm' },
   { id: 'fading', label: 'Fading' },
   { id: 'blackhole', label: 'Black Holes' },
+  { id: 'orphans', label: 'Сироты' },
 ];
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
-  text?: string
+  text?: string,
 ): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -37,7 +41,10 @@ function formatAge(ageDays: number): string {
 export class ArkOverlay {
   private readonly opts: ArkOverlayOptions;
   private nodes: NoteNode[] = [];
+  private links: NoteLink[] = [];
   private degreeMap = new Map<string, number>();
+  private orphanIds = new Set<string>();
+  private health: VaultHealthSummary = computeVaultHealth([], []);
   private activeFolder: string | null;
   private openState = false;
   private activeFilter: StageFilter = 'all';
@@ -47,8 +54,11 @@ export class ArkOverlay {
   private readonly backdrop: HTMLDivElement;
   private readonly card: HTMLDivElement;
   private readonly countersEl: HTMLDivElement;
+  private readonly healthEl: HTMLDivElement;
   private readonly searchInput: HTMLInputElement;
   private readonly filterButtons = new Map<StageFilter, HTMLButtonElement>();
+  private blackHoleChip: HTMLButtonElement | null = null;
+  private orphansChip: HTMLButtonElement | null = null;
   private readonly listEl: HTMLDivElement;
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
@@ -83,20 +93,34 @@ export class ArkOverlay {
     const title = el('h2', 'ark-overlay-title', 'Ковчег · Центр Вселенной');
     titleWrap.append(emblem, title);
 
+    const topActions = el('div', 'ark-overlay-top-actions');
+    if (this.opts.onRandomForgotten) {
+      const randomBtn = el('button', 'ark-random-btn', 'Случайная забытая');
+      randomBtn.type = 'button';
+      randomBtn.title = 'Перейти к случайной забытой звезде';
+      randomBtn.addEventListener('click', () => {
+        this.close();
+        this.opts.onRandomForgotten?.();
+      });
+      topActions.appendChild(randomBtn);
+    }
+
     const closeBtn = el('button', 'note-overlay-btn ark-overlay-close-btn');
     closeBtn.type = 'button';
     closeBtn.title = 'Close (Esc)';
     closeBtn.setAttribute('aria-label', 'Close Ark Index');
     closeBtn.append(
       el('span', undefined, 'Close'),
-      el('kbd', 'rc-keycap', 'Esc')
+      el('kbd', 'rc-keycap', 'Esc'),
     );
     closeBtn.addEventListener('click', () => this.close());
 
-    topRow.append(titleWrap, closeBtn);
+    topActions.appendChild(closeBtn);
+    topRow.append(titleWrap, topActions);
 
     this.countersEl = el('div', 'ark-overlay-counters');
-    header.append(topRow, this.countersEl);
+    this.healthEl = el('div', 'ark-health-bar');
+    header.append(topRow, this.countersEl, this.healthEl);
 
     // Search + Filter Bar
     const controls = el('div', 'ark-overlay-controls');
@@ -143,18 +167,14 @@ export class ArkOverlay {
     if (activeFolder !== undefined) {
       this.activeFolder = activeFolder;
     }
-    this.nodes = [...nodes];
-    this.degreeMap.clear();
-    for (const link of links) {
-      this.degreeMap.set(link.source, (this.degreeMap.get(link.source) ?? 0) + 1);
-      this.degreeMap.set(link.target, (this.degreeMap.get(link.target) ?? 0) + 1);
-    }
+    this.applyData(nodes, links);
 
     this.openState = true;
     this.searchQuery = '';
     this.searchInput.value = '';
     this.setFilter('all', false);
     this.renderCounters();
+    this.renderHealth();
     this.renderList();
 
     this.backdrop.hidden = false;
@@ -162,6 +182,17 @@ export class ArkOverlay {
       this.backdrop.classList.add('is-open');
       this.searchInput.focus();
     });
+  }
+
+  updateData(nodes: NoteNode[], links: NoteLink[], activeFolder?: string | null): void {
+    if (activeFolder !== undefined) {
+      this.activeFolder = activeFolder;
+    }
+    this.applyData(nodes, links);
+    if (!this.openState) return;
+    this.renderCounters();
+    this.renderHealth();
+    this.renderList();
   }
 
   close(): void {
@@ -190,6 +221,19 @@ export class ArkOverlay {
     this.backdrop.remove();
   }
 
+  private applyData(nodes: NoteNode[], links: NoteLink[]): void {
+    this.nodes = [...nodes];
+    this.links = [...links];
+    this.degreeMap.clear();
+    for (const link of links) {
+      if (link.source === link.target) continue;
+      this.degreeMap.set(link.source, (this.degreeMap.get(link.source) ?? 0) + 1);
+      this.degreeMap.set(link.target, (this.degreeMap.get(link.target) ?? 0) + 1);
+    }
+    this.health = computeVaultHealth(this.nodes, this.links, 5);
+    this.orphanIds = new Set(this.health.orphans.map((n) => n.id));
+  }
+
   private setFilter(filter: StageFilter, rerender = true): void {
     this.activeFilter = filter;
     for (const [id, btn] of this.filterButtons) {
@@ -197,6 +241,8 @@ export class ArkOverlay {
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     }
+    this.blackHoleChip?.classList.toggle('is-active', filter === 'blackhole');
+    this.orphansChip?.classList.toggle('is-active', filter === 'orphans');
     if (rerender) this.renderList();
   }
 
@@ -207,21 +253,79 @@ export class ArkOverlay {
       fading: 0,
       blackhole: 0,
     };
-    for (const n of this.nodes) counts[n.stage]++;
+    for (const n of this.nodes) {
+      if (!n.isArk) counts[n.stage]++;
+    }
 
     this.countersEl.replaceChildren(
-      this.makeCounter('Total', this.nodes.length),
+      this.makeCounter('Total', this.health.totalNotes),
       this.makeCounter('Radiant', counts.radiant, 'radiant'),
       this.makeCounter('Warm', counts.warm, 'warm'),
       this.makeCounter('Fading', counts.fading, 'fading'),
-      this.makeCounter('Black Holes', counts.blackhole, 'blackhole')
+      this.makeCounter('Black Holes', counts.blackhole, 'blackhole'),
     );
+  }
+
+  private renderHealth(): void {
+    this.healthEl.replaceChildren();
+    this.blackHoleChip = null;
+    this.orphansChip = null;
+
+    const summaryRow = el('div', 'ark-health-summary');
+    summaryRow.appendChild(el('span', 'ark-health-label', 'Здоровье vault'));
+
+    const chipsWrap = el('div', 'ark-health-chips');
+
+    const bhChip = el('button', 'ark-health-chip');
+    bhChip.type = 'button';
+    const bhDot = el('span', 'zen-stage-dot');
+    bhDot.dataset.stage = 'blackhole';
+    bhChip.append(
+      bhDot,
+      el('span', undefined, `Чёрные дыры: ${this.health.blackHoles.length}`),
+    );
+    bhChip.classList.toggle('is-active', this.activeFilter === 'blackhole');
+    bhChip.addEventListener('click', () => this.setFilter('blackhole'));
+    this.blackHoleChip = bhChip;
+
+    const orphanChip = el(
+      'button',
+      'ark-health-chip',
+      `Сироты: ${this.health.orphans.length}`,
+    );
+    orphanChip.type = 'button';
+    orphanChip.classList.toggle('is-active', this.activeFilter === 'orphans');
+    orphanChip.addEventListener('click', () => this.setFilter('orphans'));
+    this.orphansChip = orphanChip;
+
+    chipsWrap.append(bhChip, orphanChip);
+    summaryRow.appendChild(chipsWrap);
+    this.healthEl.appendChild(summaryRow);
+
+    if (this.health.topHubs.length > 0) {
+      const hubsRow = el('div', 'ark-hubs-row');
+      hubsRow.appendChild(el('span', 'ark-hubs-label', 'Топ-хабы:'));
+      for (const hub of this.health.topHubs) {
+        const chip = el('button', 'ark-hub-chip');
+        chip.type = 'button';
+        chip.title = `${hub.node.folder} · ${hub.totalDegree} links`;
+        const name = el('span', 'ark-hub-name', hub.node.title);
+        const deg = el('span', 'ark-hub-deg', String(hub.totalDegree));
+        chip.append(name, deg);
+        chip.addEventListener('click', () => {
+          this.close();
+          this.opts.onSelectStar(hub.node.id);
+        });
+        hubsRow.appendChild(chip);
+      }
+      this.healthEl.appendChild(hubsRow);
+    }
   }
 
   private makeCounter(
     label: string,
     value: number,
-    stage?: LifecycleStage
+    stage?: LifecycleStage,
   ): HTMLSpanElement {
     const chip = el('span', 'ark-counter-chip');
     if (stage) {
@@ -237,7 +341,10 @@ export class ArkOverlay {
     this.listEl.replaceChildren();
 
     const filtered = this.nodes.filter((n) => {
-      if (this.activeFilter !== 'all' && n.stage !== this.activeFilter) {
+      if (n.isArk) return false;
+      if (this.activeFilter === 'orphans') {
+        if (!this.orphanIds.has(n.id)) return false;
+      } else if (this.activeFilter !== 'all' && n.stage !== this.activeFilter) {
         return false;
       }
       if (!this.searchQuery) return true;
@@ -247,7 +354,7 @@ export class ArkOverlay {
 
     if (filtered.length === 0) {
       this.listEl.appendChild(
-        el('div', 'ark-overlay-empty', 'No matching stars in this constellation')
+        el('div', 'ark-overlay-empty', 'No matching stars in this constellation'),
       );
       return;
     }
@@ -267,13 +374,13 @@ export class ArkOverlay {
       titleGroup.appendChild(el('span', undefined, folder));
       if (this.activeFolder && folder === this.activeFolder) {
         titleGroup.appendChild(
-          el('span', 'ark-active-badge', '✦ ACTIVE UNIVERSE')
+          el('span', 'ark-active-badge', '✦ ACTIVE UNIVERSE'),
         );
       }
 
       const rightGroup = el('div', 'ark-constellation-actions');
       rightGroup.appendChild(
-        el('span', 'ark-constellation-count', String(groupNodes.length))
+        el('span', 'ark-constellation-count', String(groupNodes.length)),
       );
       if (this.opts.onSelectFolder) {
         const warpBtn = el('button', 'ark-folder-warp-btn', 'Warp →');
@@ -290,8 +397,10 @@ export class ArkOverlay {
       groupEl.appendChild(groupHeader);
 
       for (const node of groupNodes) {
-        const row = el('button', 'ark-star-row');
-        row.type = 'button';
+        const row = el('div', 'ark-star-row');
+
+        const mainBtn = el('button', 'ark-star-main');
+        mainBtn.type = 'button';
 
         const dot = el('span', 'zen-stage-dot');
         dot.dataset.stage = node.stage;
@@ -301,14 +410,29 @@ export class ArkOverlay {
         const meta = el(
           'span',
           'ark-star-meta',
-          `${formatAge(node.ageDays)} · ${degree} links`
+          `${formatAge(node.ageDays)} · ${degree} links`,
         );
 
-        row.append(dot, title, meta);
-        row.addEventListener('click', () => {
+        mainBtn.append(dot, title, meta);
+        mainBtn.addEventListener('click', () => {
           this.close();
           this.opts.onSelectStar(node.id);
         });
+
+        row.appendChild(mainBtn);
+
+        if (node.stage === 'blackhole' && this.opts.onResurrectStar) {
+          const resurrectBtn = el('button', 'ark-resurrect-btn', 'Воскресить');
+          resurrectBtn.type = 'button';
+          resurrectBtn.title = 'Обновить mtime и открыть заметку';
+          resurrectBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.close();
+            this.opts.onResurrectStar?.(node.id);
+          });
+          row.appendChild(resurrectBtn);
+        }
+
         groupEl.appendChild(row);
       }
 

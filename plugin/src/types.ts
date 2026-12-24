@@ -1,5 +1,14 @@
 export type LifecycleStage = 'radiant' | 'warm' | 'fading' | 'blackhole';
 
+export type EffectiveQuality = 'low' | 'medium' | 'high';
+export type QualityMode = 'auto' | EffectiveQuality;
+
+export interface GalaxyFilterState {
+  query: string;
+  tag: string | null;
+  stage: LifecycleStage | 'all';
+}
+
 export interface NoteNode {
   id: string;
   title: string;
@@ -27,7 +36,7 @@ export interface GalaxyData {
 
 export interface GalaxySettings {
   blackHoleDays: number; // default: 30
-  quality: 'low' | 'medium' | 'high';
+  quality: QualityMode;
   dockX: number;         // default: -1 (auto right edge)
   dockY: number;         // default: 24
   dockCollapsed: boolean;
@@ -41,6 +50,7 @@ export interface GalaxyCallbacks {
   onLodChange?: (lod: -1 | 0 | 1 | 2, focusedNode: NoteNode | null) => void;
   onSelectArk?: () => void;
   onActiveFolderChange?: (folder: string) => void;
+  onQualityChange?: (effective: EffectiveQuality, mode: QualityMode) => void;
 }
 
 export interface RibbonAction {

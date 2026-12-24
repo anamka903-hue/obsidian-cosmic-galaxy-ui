@@ -1,28 +1,32 @@
 import esbuild from 'esbuild';
 
 const isPreview = process.argv.includes('--preview');
+const sourcemap = process.argv.includes('--sourcemap') ? 'inline' : false;
+
+const common = {
+  bundle: true,
+  platform: 'browser',
+  target: 'es2020',
+  minify: true,
+  treeShaking: true,
+  legalComments: 'none',
+  sourcemap,
+  logLevel: 'info',
+};
 
 if (isPreview) {
   await esbuild.build({
+    ...common,
     entryPoints: ['src/preview-entry.ts'],
-    bundle: true,
     outfile: 'preview.bundle.js',
     format: 'iife',
-    platform: 'browser',
-    target: 'es2020',
-    sourcemap: 'inline',
-    logLevel: 'info',
   });
 } else {
   await esbuild.build({
+    ...common,
     entryPoints: ['src/main.ts'],
-    bundle: true,
     outfile: 'main.js',
     format: 'cjs',
-    platform: 'browser',
-    target: 'es2020',
-    sourcemap: 'inline',
     external: ['obsidian', 'electron', '@codemirror/*'],
-    logLevel: 'info',
   });
 }

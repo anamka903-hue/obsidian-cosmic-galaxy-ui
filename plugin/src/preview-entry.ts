@@ -1,14 +1,19 @@
 import { GalaxyEngine } from './galaxy/GalaxyEngine';
+import { matchesGalaxyFilter, pickRandomForgottenStar } from './galaxy/filter';
 import { computeLifecycle } from './galaxy/lifecycle';
 import { ArkOverlay } from './ui/ArkOverlay';
+import { GalaxyFilterBar } from './ui/GalaxyFilterBar';
 import { NoteOverlay } from './ui/NoteOverlay';
 import { ZenDock, type ZenDockState } from './ui/ZenDock';
 import { createMockGalaxyData } from './vault-adapter';
 import type {
   DockTab,
+  EffectiveQuality,
   FileToolbarActions,
+  GalaxyFilterState,
   GalaxySettings,
   NoteNode,
+  QualityMode,
   RibbonAction,
 } from './types';
 
@@ -19,13 +24,34 @@ const LOD_LABELS: Record<-1 | 0 | 1 | 2, string> = {
   2: 'LOD 2 · Close-Up',
 };
 
+const QUALITY_ORDER: QualityMode[] = ['auto', 'high', 'medium', 'low'];
+
+function formatQualityLabel(mode: QualityMode, effective: EffectiveQuality): string {
+  const cap = effective.charAt(0).toUpperCase() + effective.slice(1);
+  return mode === 'auto' ? `Auto (${cap})` : cap;
+}
+
+function downloadPngDataUrl(dataUrl: string): boolean {
+  if (!dataUrl) return false;
+  const d = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  link.download = `obsidian-galaxy-${stamp}.png`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  return true;
+}
+
 function mountPreview(): void {
   const appRoot = document.getElementById('app');
   if (!appRoot) return;
 
   const settings: GalaxySettings = {
     blackHoleDays: 30,
-    quality: 'high',
+    quality: 'auto',
     dockX: -1,
     dockY: 24,
     dockCollapsed: false,
@@ -119,10 +145,52 @@ function mountPreview(): void {
     holoBtn.classList.toggle('is-holo-active', next);
     holoBtn.classList.toggle('is-active', next);
   });
-  hudBar.append(holoBtn);
+
+  const pngBtn = document.createElement('button');
+  pngBtn.type = 'button';
+  pngBtn.className = 'galaxy-hud-btn galaxy-hud-action-btn';
+  pngBtn.textContent = 'PNG';
+  pngBtn.title = 'Save clean PNG snapshot';
+  pngBtn.addEventListener('click', () => {
+    downloadPngDataUrl(engine.captureCleanPngDataUrl());
+  });
+
+  const qualityBtn = document.createElement('button');
+  qualityBtn.type = 'button';
+  qualityBtn.className = 'galaxy-hud-btn galaxy-hud-action-btn';
+  qualityBtn.textContent = formatQualityLabel(settings.quality, 'high');
+  qualityBtn.title = 'Cycle render quality mode (Auto / High / Medium / Low)';
+  qualityBtn.addEventListener('click', () => {
+    const idx = QUALITY_ORDER.indexOf(settings.quality);
+    const next = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length];
+    settings.quality = next;
+    engine.setQuality(next);
+    qualityBtn.textContent = formatQualityLabel(settings.quality, engine.getEffectiveQuality());
+  });
+
+  hudBar.append(holoBtn, pngBtn, qualityBtn);
 
   hudEl.append(lodPill, hudBar);
   appRoot.append(stageEl, tooltipEl, hudEl);
+
+  const countMatchedNodes = (filter: GalaxyFilterState): number => {
+    let count = 0;
+    for (const node of data.nodes) {
+      if (!node.isArk && matchesGalaxyFilter(node, filter)) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  const filterBar = new GalaxyFilterBar({
+    container: appRoot,
+    nodes: data.nodes,
+    onChange: (filter) => {
+      engine.setFilter(filter);
+      filterBar.setNodes(data.nodes, countMatchedNodes(filter));
+    },
+  });
 
   const buildFolderCounts = (): Record<string, number> => {
     const counts: Record<string, number> = {};
@@ -186,6 +254,14 @@ function mountPreview(): void {
     overlay.open(node, getLinkedNodes(node.id));
   };
 
+  const openRandomForgottenStar = (): void => {
+    const star = pickRandomForgottenStar(data.nodes);
+    if (!star) return;
+    arkOverlay?.close();
+    engine.setDimmed(false);
+    openNode(star);
+  };
+
   const engine = new GalaxyEngine(stageEl, settings, {
     onHoverNode: (node, screenPos) => {
       if (!node || !screenPos) {
@@ -219,7 +295,11 @@ function mountPreview(): void {
     onActiveFolderChange: (folder) => {
       dock?.setFolders(engine.getFolders(), folder, folderCounts);
     },
+    onQualityChange: (effective, mode) => {
+      qualityBtn.textContent = formatQualityLabel(mode, effective);
+    },
   });
+  qualityBtn.textContent = formatQualityLabel(settings.quality, engine.getEffectiveQuality());
 
   arkOverlay = new ArkOverlay({
     container: document.body,
@@ -237,6 +317,25 @@ function mountPreview(): void {
       overlay.close();
       engine.setDimmed(false);
       engine.setActiveFolder(folder, true);
+    },
+    onResurrectStar: (nodeId) => {
+      const target = data.nodes.find((n) => n.id === nodeId);
+      if (!target) return;
+      const now = Date.now();
+      const lifecycle = computeLifecycle(now, now, settings.blackHoleDays);
+      target.mtime = now;
+      target.ageDays = lifecycle.ageDays;
+      target.stage = lifecycle.stage;
+      target.brightness = lifecycle.brightness;
+
+      engine.setData(data);
+      filterBar.setNodes(data.nodes, countMatchedNodes(engine.getFilter()));
+      arkOverlay?.updateData(data.nodes, data.links, engine.getActiveFolder());
+      dock?.setTabs(buildTabs(target.id));
+      openNode(target);
+    },
+    onRandomForgotten: () => {
+      openRandomForgottenStar();
     },
   });
 
@@ -257,6 +356,8 @@ function mountPreview(): void {
       target.brightness = lifecycle.brightness;
 
       engine.setData(data);
+      filterBar.setNodes(data.nodes, countMatchedNodes(engine.getFilter()));
+      arkOverlay?.updateData(data.nodes, data.links, engine.getActiveFolder());
       dock?.setTabs(buildTabs(target.id));
       overlay.open(target, getLinkedNodes(target.id));
     },
@@ -355,7 +456,17 @@ function mountPreview(): void {
 
   window.addEventListener('resize', () => engine.resize());
   window.addEventListener('keydown', (e) => {
-    if (e.key.toLowerCase() === 'r' && !overlay.isOpen()) {
+    const targetEl = e.target as HTMLElement | null;
+    if (
+      targetEl &&
+      (targetEl.tagName === 'INPUT' ||
+        targetEl.tagName === 'TEXTAREA' ||
+        targetEl.tagName === 'SELECT' ||
+        targetEl.isContentEditable)
+    ) {
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'r' && !overlay.isOpen()) {
       engine.resetCamera();
     }
   });

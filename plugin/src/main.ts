@@ -10,17 +10,23 @@ import {
   type App,
 } from 'obsidian';
 import { GalaxyEngine } from './galaxy/GalaxyEngine';
+import { matchesGalaxyFilter, pickRandomForgottenStar } from './galaxy/filter';
+import { computeLifecycle } from './galaxy/lifecycle';
 import { ArkOverlay } from './ui/ArkOverlay';
+import { GalaxyFilterBar } from './ui/GalaxyFilterBar';
 import { NoteOverlay } from './ui/NoteOverlay';
 import { ProjectTreeWidget, parseProjectTreeBlock } from './ui/ProjectTreeWidget';
 import { ZenDock, type ZenDockState } from './ui/ZenDock';
-import { readObsidianVault } from './vault-adapter';
+import { readObsidianVault, resurrectObsidianNote } from './vault-adapter';
 import type {
   DockTab,
+  EffectiveQuality,
   FileToolbarActions,
   GalaxyData,
+  GalaxyFilterState,
   GalaxySettings,
   NoteNode,
+  QualityMode,
   RibbonAction,
 } from './types';
 
@@ -28,13 +34,34 @@ export const GALAXY_VIEW_TYPE = 'obsidian-galaxy-view';
 
 const DEFAULT_SETTINGS: GalaxySettings = {
   blackHoleDays: 30,
-  quality: 'high',
+  quality: 'auto',
   dockX: -1,
   dockY: 24,
   dockCollapsed: false,
   autoSyncAntigravity: true,
   bridgeScriptPath: '',
 };
+
+const QUALITY_ORDER: QualityMode[] = ['auto', 'high', 'medium', 'low'];
+
+function formatQualityLabel(mode: QualityMode, effective: EffectiveQuality): string {
+  const cap = effective.charAt(0).toUpperCase() + effective.slice(1);
+  return mode === 'auto' ? `Auto (${cap})` : cap;
+}
+
+function downloadPngDataUrl(dataUrl: string): boolean {
+  if (!dataUrl) return false;
+  const d = new Date();
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  link.download = `obsidian-galaxy-${stamp}.png`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  return true;
+}
 
 const LOD_LABELS: Record<-1 | 0 | 1 | 2, string> = {
   [-1]: 'LOD -1 · Multiverse',
@@ -53,12 +80,14 @@ function runObsidianCommand(app: App, commandId: string): void {
 class GalaxyView extends ItemView {
   private readonly plugin: ObsidianGalaxyPlugin;
   private engine: GalaxyEngine | null = null;
+  private filterBar: GalaxyFilterBar | null = null;
   private overlay: NoteOverlay | null = null;
   private arkOverlay: ArkOverlay | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private data: GalaxyData = { nodes: [], links: [] };
   private tooltipEl: HTMLDivElement | null = null;
   private lodPillEl: HTMLSpanElement | null = null;
+  private qualityBtnEl: HTMLButtonElement | null = null;
 
   constructor(leaf: WorkspaceLeaf, plugin: ObsidianGalaxyPlugin) {
     super(leaf);
@@ -164,6 +193,40 @@ class GalaxyView extends ItemView {
       this.engine?.resetCamera();
     });
 
+    const pngBtn = hudBar.createEl('button', {
+      cls: 'galaxy-hud-btn galaxy-hud-action-btn',
+      text: 'PNG',
+      attr: { type: 'button', title: 'Save clean PNG snapshot' },
+    });
+    pngBtn.addEventListener('click', () => {
+      if (!this.engine) return;
+      if (downloadPngDataUrl(this.engine.captureCleanPngDataUrl())) {
+        new Notice('PNG snapshot saved');
+      }
+    });
+
+    this.qualityBtnEl = hudBar.createEl('button', {
+      cls: 'galaxy-hud-btn galaxy-hud-action-btn',
+      text: formatQualityLabel(this.plugin.settings.quality, 'high'),
+      attr: { type: 'button', title: 'Cycle render quality mode (Auto / High / Medium / Low)' },
+    });
+    this.qualityBtnEl.addEventListener('click', () => {
+      const idx = QUALITY_ORDER.indexOf(this.plugin.settings.quality);
+      const next = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length];
+      this.plugin.settings.quality = next;
+      void this.plugin.saveSettings();
+      this.applyQuality();
+    });
+
+    this.filterBar = new GalaxyFilterBar({
+      container: root,
+      nodes: this.data.nodes,
+      onChange: (filter) => {
+        this.engine?.setFilter(filter);
+        this.syncFilterBar(filter);
+      },
+    });
+
     this.arkOverlay = new ArkOverlay({
       container: root,
       activeFolder: this.engine?.getActiveFolder() ?? null,
@@ -178,6 +241,12 @@ class GalaxyView extends ItemView {
         this.overlay?.close();
         this.engine?.setDimmed(false);
         this.engine?.setActiveFolder(folder, true);
+      },
+      onResurrectStar: (nodeId) => {
+        void this.resurrectNode(nodeId);
+      },
+      onRandomForgotten: () => {
+        this.openRandomForgottenStar();
       },
     });
 
@@ -214,7 +283,14 @@ class GalaxyView extends ItemView {
       onActiveFolderChange: (folder) => {
         this.plugin.handleActiveFolderChange(folder);
       },
+      onQualityChange: (effective, mode) => {
+        this.updateQualityButton(mode, effective);
+      },
     });
+    this.updateQualityButton(
+      this.plugin.settings.quality,
+      this.engine.getEffectiveQuality(),
+    );
 
     this.resizeObserver = new ResizeObserver(() => {
       this.engine?.resize();
@@ -228,12 +304,15 @@ class GalaxyView extends ItemView {
   async onClose(): Promise<void> {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.filterBar?.destroy();
+    this.filterBar = null;
     this.arkOverlay?.destroy();
     this.arkOverlay = null;
     this.overlay?.destroy();
     this.overlay = null;
     this.engine?.dispose();
     this.engine = null;
+    this.qualityBtnEl = null;
   }
 
   onResize(): void {
@@ -244,7 +323,68 @@ class GalaxyView extends ItemView {
     if (!this.engine) return;
     this.data = readObsidianVault(this.app, this.plugin.settings.blackHoleDays);
     this.engine.setData(this.data);
+    this.syncFilterBar();
+    this.arkOverlay?.updateData(
+      this.data.nodes,
+      this.data.links,
+      this.engine.getActiveFolder(),
+    );
     this.plugin.syncDockFolders();
+  }
+
+  async resurrectNode(nodeId: string): Promise<void> {
+    const ok = await resurrectObsidianNote(this.app, nodeId);
+    if (!ok) return;
+
+    const target = this.data.nodes.find((n) => n.id === nodeId);
+    if (target) {
+      const now = Date.now();
+      const lifecycle = computeLifecycle(now, now, this.plugin.settings.blackHoleDays);
+      target.mtime = now;
+      target.ageDays = lifecycle.ageDays;
+      target.stage = lifecycle.stage;
+      target.brightness = lifecycle.brightness;
+    }
+
+    this.engine?.setData(this.data);
+    this.syncFilterBar();
+    this.arkOverlay?.updateData(
+      this.data.nodes,
+      this.data.links,
+      this.engine?.getActiveFolder() ?? null,
+    );
+    this.engine?.focusNode(nodeId);
+    this.plugin.syncDockFolders();
+  }
+
+  openRandomForgottenStar(): boolean {
+    const star = pickRandomForgottenStar(this.data.nodes);
+    if (!star) {
+      new Notice('Нет доступных заметок в галактике');
+      return false;
+    }
+    this.arkOverlay?.close();
+    this.engine?.setDimmed(false);
+    this.engine?.focusNode(star.id);
+    void this.openNodeInOverlay(star);
+    return true;
+  }
+
+  private syncFilterBar(filterOverride?: GalaxyFilterState): void {
+    if (!this.filterBar) return;
+    const filter = filterOverride ?? this.engine?.getFilter() ?? this.filterBar.getFilter();
+    let matchedCount = 0;
+    for (const node of this.data.nodes) {
+      if (!node.isArk && matchesGalaxyFilter(node, filter)) {
+        matchedCount++;
+      }
+    }
+    this.filterBar.setNodes(this.data.nodes, matchedCount);
+  }
+
+  private updateQualityButton(mode: QualityMode, effective: EffectiveQuality): void {
+    if (!this.qualityBtnEl) return;
+    this.qualityBtnEl.textContent = formatQualityLabel(mode, effective);
   }
 
   setActiveFolder(folder: string, flyToGalaxy = true): void {
@@ -269,6 +409,12 @@ class GalaxyView extends ItemView {
 
   applyQuality(): void {
     this.engine?.setQuality(this.plugin.settings.quality);
+    if (this.engine) {
+      this.updateQualityButton(
+        this.plugin.settings.quality,
+        this.engine.getEffectiveQuality(),
+      );
+    }
   }
 
   private updateTooltip(
@@ -367,6 +513,14 @@ export default class ObsidianGalaxyPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: 'random-forgotten-star',
+      name: 'Случайная забытая звезда',
+      callback: () => {
+        void this.openRandomForgottenStar();
+      },
+    });
+
+    this.addCommand({
       id: 'sync-antigravity',
       name: 'Sync Antigravity Projects & Chats',
       callback: () => this.syncAntigravity(false),
@@ -430,6 +584,16 @@ export default class ObsidianGalaxyPlugin extends Plugin {
     const leaf = this.app.workspace.getLeaf(false);
     await leaf.setViewState({ type: GALAXY_VIEW_TYPE, active: true });
     this.app.workspace.revealLeaf(leaf);
+  }
+
+  async openRandomForgottenStar(): Promise<void> {
+    await this.activateGalaxyView();
+    for (const leaf of this.app.workspace.getLeavesOfType(GALAXY_VIEW_TYPE)) {
+      if (leaf.view instanceof GalaxyView) {
+        leaf.view.openRandomForgottenStar();
+        return;
+      }
+    }
   }
 
   refreshAllGalaxyViews(): void {
@@ -731,12 +895,13 @@ class GalaxySettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Render quality')
-      .setDesc('Controls nebula particle density and shader detail.')
+      .setDesc('Controls nebula particle density, bloom, and adaptive auto-FPS.')
       .addDropdown((dropdown) =>
         dropdown
-          .addOption('low', 'Low')
-          .addOption('medium', 'Medium')
+          .addOption('auto', 'Auto (Adaptive FPS)')
           .addOption('high', 'High')
+          .addOption('medium', 'Medium')
+          .addOption('low', 'Low')
           .setValue(this.plugin.settings.quality)
           .onChange(async (value) => {
             this.plugin.settings.quality = value as GalaxySettings['quality'];

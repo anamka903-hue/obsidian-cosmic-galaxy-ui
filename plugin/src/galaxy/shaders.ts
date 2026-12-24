@@ -834,6 +834,7 @@ export function createStarBillboardMaterial(): THREE.ShaderMaterial {
     uniforms: {
       uTime: { value: 0 },
       uDim: { value: 1.0 },
+      uFilterActive: { value: 0.0 },
       uGalaxyBrightness: { value: initialBrightness },
     },
     vertexShader: /* glsl */ `
@@ -843,8 +844,10 @@ export function createStarBillboardMaterial(): THREE.ShaderMaterial {
       attribute float aHover;
       attribute float aFade;
       attribute float aGalaxyIndex;
+      attribute float aMatch;
 
       uniform float uTime;
+      uniform float uFilterActive;
 
       varying vec2 vUv;
       varying float vBrightness;
@@ -852,30 +855,36 @@ export function createStarBillboardMaterial(): THREE.ShaderMaterial {
       varying float vSeed;
       varying float vHover;
       varying float vFade;
+      varying float vMatch;
 
       ${GALAXY_BRIGHTNESS_GLSL}
 
       void main() {
-        float gBright = getGalaxyBrightness(aGalaxyIndex);
+        float rawBright = getGalaxyBrightness(aGalaxyIndex);
+        float isMatched = step(0.5, aMatch);
+        float gBright = mix(rawBright, max(rawBright, 0.62), uFilterActive * isMatched);
         vUv = uv;
         vBrightness = aBrightness * gBright;
         vStage = aStage;
         vSeed = aSeed;
         vHover = aHover;
         vFade = aFade * mix(0.35, 1.0, clamp(gBright, 0.0, 1.0));
+        vMatch = aMatch;
 
         vec4 mvCenter = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
         float instScale = length(vec3(instanceMatrix[0][0], instanceMatrix[0][1], instanceMatrix[0][2]));
         float pulse = 1.0 + 0.04 * sin(uTime * (1.6 + aStage * 0.6) + aSeed * 6.2831);
         float hoverScale = 1.0 + aHover * 0.34;
+        float filterScale = mix(1.0, mix(0.86, 1.22, isMatched), uFilterActive);
 
-        mvCenter.xy += position.xy * instScale * pulse * hoverScale;
+        mvCenter.xy += position.xy * instScale * pulse * hoverScale * filterScale;
         gl_Position = projectionMatrix * mvCenter;
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uDim;
+      uniform float uFilterActive;
 
       varying vec2 vUv;
       varying float vBrightness;
@@ -883,6 +892,7 @@ export function createStarBillboardMaterial(): THREE.ShaderMaterial {
       varying float vSeed;
       varying float vHover;
       varying float vFade;
+      varying float vMatch;
 
       ${SAFE_MATH_GLSL}
       ${BLACKBODY_GLSL}
@@ -938,18 +948,21 @@ export function createStarBillboardMaterial(): THREE.ShaderMaterial {
 
         float shimmer = 0.95 + 0.05 * sin(uTime * 2.1 + vSeed * 19.0);
         float flicker = vStage > 1.5 ? (0.86 + 0.14 * sin(uTime * 2.5 + vSeed * 12.0)) : 1.0;
-        float energy = (0.60 + vBrightness * 1.15) * shimmer * flicker;
+        float isMatched = step(0.5, vMatch);
+        float matchEnergy = mix(1.0, mix(0.14, 1.35, isMatched), uFilterActive);
+        float matchAlpha = mix(1.0, mix(0.14, 1.0, isMatched), uFilterActive);
+        float energy = (0.60 + vBrightness * 1.15) * shimmer * flicker * matchEnergy;
 
-        vec3 col = coreCol * core * (0.85 + vBrightness * 0.55)
+        vec3 col = coreCol * core * (0.85 + vBrightness * 0.55) * matchEnergy
                  + haloCol * (airyRing + innerHalo + outerHalo) * energy
-                 + spikeSpectrum * totalSpikes * (1.35 + vBrightness * 1.45);
+                 + spikeSpectrum * totalSpikes * (1.35 + vBrightness * 1.45) * matchEnergy;
 
         if (vHover > 0.01) {
           float hoverRing = exp(-sq((r - 0.36) * 24.0));
           col += vec3(0.34, 0.76, 1.0) * (hoverRing * 1.6 + innerHalo * 0.45) * vHover;
         }
 
-        float alpha = clamp((core * 0.3 + airyRing + innerHalo + outerHalo + totalSpikes) * energy, 0.0, 1.0) * vFade * uDim;
+        float alpha = clamp((core * 0.3 + airyRing + innerHalo + outerHalo + totalSpikes) * energy, 0.0, 1.0) * vFade * uDim * matchAlpha;
         gl_FragColor = safeHdr(col * vFade * uDim, alpha);
       }
     `,
@@ -976,12 +989,15 @@ export function createSchwarzschildBlackHoleMaterial(instanced = false): THREE.S
       uShadowRatio: { value: 0.25 },
       uDim: { value: 1.0 },
       uHoloMode: { value: 0.0 },
+      uFilterActive: { value: 0.0 },
       uGalaxyBrightness: { value: initialBrightness },
     },
     vertexShader: /* glsl */ `
-      ${instanced ? 'attribute float aGalaxyIndex;' : ''}
+      ${instanced ? 'attribute float aGalaxyIndex;\nattribute float aMatch;' : ''}
+      uniform float uFilterActive;
       varying vec2 vUv;
       varying float vGBright;
+      varying float vMatch;
 
       ${GALAXY_BRIGHTNESS_GLSL}
 
@@ -989,8 +1005,17 @@ export function createSchwarzschildBlackHoleMaterial(instanced = false): THREE.S
         vUv = uv;
         ${
           instanced
-            ? 'vGBright = getGalaxyBrightness(aGalaxyIndex); vec4 mvCenter = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0); float s = length(vec3(instanceMatrix[0][0], instanceMatrix[0][1], instanceMatrix[0][2])); mvCenter.xy += position.xy * s;'
-            : 'vGBright = 1.0; vec4 mvCenter = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0); mvCenter.xy += position.xy;'
+            ? `float rawBright = getGalaxyBrightness(aGalaxyIndex);
+               float isMatched = step(0.5, aMatch);
+               vGBright = mix(rawBright, max(rawBright, 0.62), uFilterActive * isMatched);
+               vMatch = aMatch;
+               vec4 mvCenter = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+               float s = length(vec3(instanceMatrix[0][0], instanceMatrix[0][1], instanceMatrix[0][2])) * mix(1.0, mix(0.9, 1.22, isMatched), uFilterActive);
+               mvCenter.xy += position.xy * s;`
+            : `vGBright = 1.0;
+               vMatch = 1.0;
+               vec4 mvCenter = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+               mvCenter.xy += position.xy;`
         }
         gl_Position = projectionMatrix * mvCenter;
       }
@@ -1001,9 +1026,11 @@ export function createSchwarzschildBlackHoleMaterial(instanced = false): THREE.S
       uniform float uShadowRatio;
       uniform float uDim;
       uniform float uHoloMode;
+      uniform float uFilterActive;
 
       varying vec2 vUv;
       varying float vGBright;
+      varying float vMatch;
 
       ${SAFE_MATH_GLSL}
       ${NOISE_2D_GLSL}
@@ -1071,18 +1098,21 @@ export function createSchwarzschildBlackHoleMaterial(instanced = false): THREE.S
         vec3 lensCol = vec3(0.68, 0.86, 1.0) * outerLens;
 
         vec3 ringCol = mix(vec3(1.0, 0.68, 0.28), vec3(0.96, 0.99, 1.0), approach) * photonRing;
+        float isMatched = step(0.5, vMatch);
+        float matchEnergy = mix(1.0, mix(0.14, 1.35, isMatched), uFilterActive);
+        float matchAlpha = mix(1.0, mix(0.14, 1.0, isMatched), uFilterActive);
         float gScale = mix(0.28, 1.0, clamp(vGBright, 0.0, 1.0));
-        vec3 totalCol = (plasmaCol * plasmaSignal * doppler + ringCol + lensCol) * uIntensity * gScale * uDim;
+        vec3 totalCol = (plasmaCol * plasmaSignal * doppler + ringCol + lensCol) * uIntensity * gScale * uDim * matchEnergy;
 
         // In Stark Holo Mode, overlay pulsing electric-cyan + amber holographic containment arcs
         if (uHoloMode > 0.01) {
           float holoArc1 = exp(-sq((b - 1.28) * 18.0)) * (0.55 + 0.45 * sin(atan(p.y, p.x + 1e-6) * 6.0 + uTime * 3.0));
           float holoArc2 = exp(-sq((b - 1.62) * 22.0)) * (0.5 + 0.5 * cos(atan(p.y, p.x + 1e-6) * 4.0 - uTime * 2.2));
           vec3 containment = vec3(0.22, 0.85, 1.0) * holoArc1 * 1.8 + vec3(1.0, 0.72, 0.30) * holoArc2 * 1.3;
-          totalCol = mix(totalCol, totalCol * 0.45 + containment * gScale * uDim, uHoloMode);
+          totalCol = mix(totalCol, totalCol * 0.45 + containment * gScale * uDim * matchEnergy, uHoloMode);
         }
 
-        float alpha = clamp((plasmaSignal * doppler * 0.72 + photonRing * 0.55 + outerLens) * uIntensity * gScale, 0.0, 1.0) * uDim;
+        float alpha = clamp((plasmaSignal * doppler * 0.72 + photonRing * 0.55 + outerLens) * uIntensity * gScale * matchAlpha, 0.0, 1.0) * uDim;
         gl_FragColor = safeHdr(totalCol, alpha);
       }
     `,
@@ -1101,22 +1131,34 @@ export function createBlackHoleShadowMaskMaterial(instanced = false): THREE.Shad
     blending: THREE.NormalBlending,
     uniforms: {
       uDim: { value: 1.0 },
+      uFilterActive: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
+      ${instanced ? 'attribute float aMatch;' : ''}
+      uniform float uFilterActive;
       varying vec2 vUv;
+      varying float vMatch;
 
       void main() {
         vUv = uv;
         ${
           instanced
-            ? 'vec4 mvCenter = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0); float s = length(vec3(instanceMatrix[0][0], instanceMatrix[0][1], instanceMatrix[0][2])); mvCenter.xy += position.xy * s;'
-            : 'vec4 mvCenter = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0); mvCenter.xy += position.xy;'
+            ? `float isMatched = step(0.5, aMatch);
+               vMatch = aMatch;
+               vec4 mvCenter = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+               float s = length(vec3(instanceMatrix[0][0], instanceMatrix[0][1], instanceMatrix[0][2])) * mix(1.0, mix(0.9, 1.22, isMatched), uFilterActive);
+               mvCenter.xy += position.xy * s;`
+            : `vMatch = 1.0;
+               vec4 mvCenter = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+               mvCenter.xy += position.xy;`
         }
         gl_Position = projectionMatrix * mvCenter;
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uFilterActive;
       varying vec2 vUv;
+      varying float vMatch;
 
       void main() {
         vec2 p = (vUv - 0.5) * 2.0;
@@ -1124,7 +1166,8 @@ export function createBlackHoleShadowMaskMaterial(instanced = false): THREE.Shad
         if (r > 1.0) discard;
 
         // Soft 2px antialiased inner rim, 100% pure #000000 inside r <= 0.94
-        float alpha = smoothstep(1.0, 0.92, r);
+        float matchScale = mix(1.0, mix(0.18, 1.0, step(0.5, vMatch)), uFilterActive);
+        float alpha = smoothstep(1.0, 0.92, r) * matchScale;
         gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
       }
     `,
@@ -1491,12 +1534,16 @@ export function createStarkHoloSphereMaterial(): THREE.ShaderMaterial {
       uTime: { value: 0 },
       uHoloMode: { value: 0.0 },
       uDim: { value: 1.0 },
+      uFilterActive: { value: 0.0 },
       uGalaxyBrightness: { value: initialBrightness },
     },
     vertexShader: /* glsl */ `
       attribute float aGalaxyIndex;
       attribute float aSeed;
       attribute float aHover;
+      attribute float aMatch;
+
+      uniform float uFilterActive;
 
       varying vec3 vObjPos;
       varying vec3 vViewNormal;
@@ -1504,16 +1551,21 @@ export function createStarkHoloSphereMaterial(): THREE.ShaderMaterial {
       varying float vGBright;
       varying float vSeed;
       varying float vHover;
+      varying float vMatch;
 
       ${GALAXY_BRIGHTNESS_GLSL}
 
       void main() {
         vObjPos = normalize(position);
-        vGBright = getGalaxyBrightness(aGalaxyIndex);
+        float rawBright = getGalaxyBrightness(aGalaxyIndex);
+        float isMatched = step(0.5, aMatch);
+        vGBright = mix(rawBright, max(rawBright, 0.62), uFilterActive * isMatched);
         vSeed = aSeed;
         vHover = aHover;
+        vMatch = aMatch;
 
-        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        float filterScale = mix(1.0, mix(0.88, 1.22, isMatched), uFilterActive);
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position * filterScale, 1.0);
         vViewNormal = normalize(mat3(modelViewMatrix * instanceMatrix) * normal);
         vViewDir = normalize(-mvPosition.xyz);
         gl_Position = projectionMatrix * mvPosition;
@@ -1523,6 +1575,7 @@ export function createStarkHoloSphereMaterial(): THREE.ShaderMaterial {
       uniform float uTime;
       uniform float uHoloMode;
       uniform float uDim;
+      uniform float uFilterActive;
 
       varying vec3 vObjPos;
       varying vec3 vViewNormal;
@@ -1530,6 +1583,7 @@ export function createStarkHoloSphereMaterial(): THREE.ShaderMaterial {
       varying float vGBright;
       varying float vSeed;
       varying float vHover;
+      varying float vMatch;
 
       ${SAFE_MATH_GLSL}
 
@@ -1557,10 +1611,13 @@ export function createStarkHoloSphereMaterial(): THREE.ShaderMaterial {
           col += vec3(1.0, 0.88, 0.55) * fresnel * vHover * 0.9;
         }
 
+        float isMatched = step(0.5, vMatch);
+        float matchEnergy = mix(1.0, mix(0.14, 1.35, isMatched), uFilterActive);
+        float matchAlpha = mix(1.0, mix(0.14, 1.0, isMatched), uFilterActive);
         float scale = mix(0.28, 1.0, clamp(vGBright, 0.0, 1.0)) * uHoloMode * uDim;
-        float alpha = clamp((core + fresnel + latScan * 0.45 + equatorRing * 0.5) * scale, 0.0, 1.0);
+        float alpha = clamp((core + fresnel + latScan * 0.45 + equatorRing * 0.5) * scale * matchAlpha, 0.0, 1.0);
 
-        gl_FragColor = safeHdr(col * scale, alpha);
+        gl_FragColor = safeHdr(col * scale * matchEnergy, alpha);
       }
     `,
   });
